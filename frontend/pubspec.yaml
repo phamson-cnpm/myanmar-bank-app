@@ -1,0 +1,33 @@
+name: myanmar_bank
+description: Mobile banking demo with NRC verification.
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.0
+  flutter: ">=3.44.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  bank_core:
+    path: packages/bank_core
+  camera: ^0.12.2
+  local_auth: ^3.0.4
+  flutter_secure_storage: ^11.2.0
+  path_provider: ^2.1.5
+  mobile_scanner: ^7.5.0
+  image_picker: ^1.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+# The iPhone front camera records mirrored video, which the backend refuses.
+# This copy differs in one place: see packages/camera_avfoundation/CHANGED.md
+dependency_overrides:
+  camera_avfoundation:
+    path: packages/camera_avfoundation
+
+flutter:
+  uses-material-design: true

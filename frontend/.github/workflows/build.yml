@@ -1,0 +1,84 @@
+# Builds the app for Android and iPhone on GitHub's machines: tab Actions > Build > Run workflow.
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      org:
+        description: Start of the app id, for example com.tenban
+        default: com.example
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Make ios/ and android/
+        run: dart tool/setup.dart "$ORG"
+        env:
+          ORG: ${{ inputs.org }}
+      - name: Look for mistakes in the code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Test the rules of the app
+        working-directory: packages/bank_core
+        run: |
+          dart pub get
+          dart run test/run_tests.dart
+          dart run test/http_tests.dart
+      - name: Draw the screens
+        run: flutter test
+        continue-on-error: true
+      - name: Build
+        run: |
+          mkdir out
+          flutter build apk --release --dart-define=DEMO=true
+          cp build/app/outputs/flutter-apk/app-release.apk out/myanmar-bank-demo.apk
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk out/myanmar-bank-server.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: out/
+          if-no-files-found: error
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Make ios/ and android/
+        run: dart tool/setup.dart "$ORG"
+        env:
+          ORG: ${{ inputs.org }}
+      - name: Build without a signature
+        run: |
+          mkdir out
+          pack() {
+            rm -rf Payload && mkdir Payload
+            cp -R build/ios/iphoneos/Runner.app Payload/
+            zip -qry "out/$1" Payload
+          }
+          flutter build ios --release --no-codesign --dart-define=DEMO=true
+          pack myanmar-bank-demo.ipa
+          flutter build ios --release --no-codesign
+          pack myanmar-bank-server.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-chua-ky
+          path: out/
+          if-no-files-found: error

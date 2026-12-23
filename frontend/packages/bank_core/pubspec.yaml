@@ -1,0 +1,6 @@
+name: bank_core
+description: Flow logic, API client and demo server for the eKYC banking app. Pure Dart, no dependencies.
+version: 1.0.0
+publish_to: none
+environment:
+  sdk: ^3.8.0

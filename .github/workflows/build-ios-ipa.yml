@@ -1,0 +1,73 @@
+name: Build iOS IPA (Unsigned for AltServer)
+
+on:
+  workflow_dispatch:
+    inputs:
+      demo:
+        description: "Chạy chế độ Demo (server giả trong app)"
+        required: false
+        default: false
+        type: boolean
+      api_url:
+        description: "API URL (bỏ trống để dùng mặc định https://ekycmm.metatekvn.com)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Check Flutter version
+        run: flutter --version
+
+      - name: Ensure iOS project exists
+        run: |
+          if [ ! -d "ios/Runner.xcodeproj" ]; then
+            dart run tool/setup.dart
+          fi
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build unsigned iOS Release app
+        env:
+          IS_DEMO: ${{ inputs.demo }}
+          API_URL: ${{ inputs.api_url }}
+        run: |
+          ARGS="--release --no-codesign"
+          if [ "$IS_DEMO" = "true" ]; then
+            ARGS="$ARGS --dart-define=DEMO=true"
+          elif [ -n "$API_URL" ]; then
+            ARGS="$ARGS --dart-define=API=$API_URL"
+          fi
+          echo "Running: flutter build ios $ARGS"
+          flutter build ios $ARGS
+
+      - name: Package Runner.app into .ipa
+        run: |
+          rm -rf Payload myanmar_bank.ipa
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry myanmar_bank.ipa Payload
+          ls -lh myanmar_bank.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.demo && 'myanmar_bank-demo-ipa' || 'myanmar_bank-api-ipa' }}
+          path: frontend/myanmar_bank.ipa
+          retention-days: 7
