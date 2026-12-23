@@ -7,6 +7,7 @@ import 'format.dart';
 import 'models.dart';
 import 'net.dart';
 import 'qr.dart';
+import 'scan.dart';
 
 enum Screen {
   splash,
@@ -21,7 +22,7 @@ enum Screen {
   cardFront,
   cardBack,
   review,
-  faceVideo,
+  face,
   ready, //
   waiting,
   statement,
@@ -45,7 +46,7 @@ enum Screen {
   blocked,
 }
 
-/// Why a code was sent, or why a photo scan is needed.
+/// Why a code was sent, or why the face is scanned outside the eKYC.
 enum Purpose { register, reset, changePhone, transfer }
 
 /// What is known about the number on the form. [later]: nobody can be asked yet, so the name shows before the PIN.
@@ -71,6 +72,7 @@ class AppFlow {
     this.finder,
     this.banks = const ['Demo Bank'],
     this.lookPause = Duration.zero,
+    this.stepPause = Duration.zero,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now {
     api = BankApi(net, store, now: this.now)..onSignedOut = _signedOut;
@@ -238,7 +240,7 @@ class AppFlow {
 
   /// One action at a time, so a double tap never sends twice.
   Future<void> _run(Future<void> Function() body) async {
-    if (busy) return;
+    if (busy || scanning) return;
     busy = true;
     msg = null;
     _tell();
@@ -256,6 +258,7 @@ class AppFlow {
       busy = false;
       _tell();
     }
+    if (terms == null) await loadTerms();
   }
 
   Future<void> _failed(ApiError e) async {
@@ -269,7 +272,7 @@ class AppFlow {
       case 'invalid_registration_token' || 'invalid_reset_token':
         // Ten minutes after the code: begin again with the number.
         otp = null;
-        challenge = null;
+        _endScan();
         _regToken = _resetToken = null;
         stack = [Screen.welcome, Screen.phone];
         msg = const Msg('too_late');
@@ -279,7 +282,7 @@ class AppFlow {
         msg = const Msg('pin_locked');
       case 'face_locked':
         faceLock = now().add(Duration(seconds: e.retryAfter ?? 900));
-        challenge = null;
+        _endScan();
         msg = const Msg('face_locked');
       case 'rate_limited' || 'otp_too_soon':
         msg = Msg('too_fast', args: {'s': e.retryAfter ?? 60});
@@ -306,9 +309,8 @@ class AppFlow {
           'image_too_large' ||
           'invalid_image' ||
           'image_too_small' ||
-          'invalid_video' ||
-          'video_too_large' ||
-          'video_too_long' ||
+          'recipient_unavailable' ||
+          'deletion_requested' ||
           'phone_registered':
         msg = Msg(e.code);
       default:
@@ -333,7 +335,8 @@ class AppFlow {
     statement = [];
     _pin = _code = _regToken = _resetToken = null;
     otp = null;
-    challenge = null;
+    _endScan();
+    _dropTerms();
     transfer = null;
     unsure = false;
     locked = false;
@@ -379,6 +382,9 @@ class AppFlow {
     msg = null;
     await store.write('lang', l);
     _tell();
+    if (terms?.lang == l) return;
+    _dropTerms();
+    await loadTerms();
   }
 
   Future<void> unlockWithBio() => _run(() async {
@@ -457,6 +463,7 @@ class AppFlow {
 
   void _gate() {
     final k = me!.kyc;
+    _dropTerms();
     _root(
       k == KycStatus.needsReview || k == KycStatus.rejected
           ? Screen.waiting
@@ -507,13 +514,14 @@ class AppFlow {
     if (t == null || me == null || now().difference(t) < lockAfter) return;
     await _checkBio();
     _pin = null;
+    _endScan();
     locked = true;
     msg = null;
     _tell();
   }
 
   void useAnotherNumber() {
-    if (busy) return;
+    if (busy || scanning) return;
     msg = null;
     pinLock = faceLock = null; // they belong to the number that is left
     _next = null;
@@ -526,8 +534,8 @@ class AppFlow {
     msg = null;
     // Steps that are finished are not walked through again.
     final here = screen;
+    if (here == Screen.face || here == Screen.facePhoto) _endScan();
     if (here == Screen.facePhoto || here == Screen.pin) {
-      challenge = null;
       if (purpose == Purpose.transfer) _pin = null;
     }
     stack = stack.sublist(0, stack.length - 1);
@@ -535,7 +543,7 @@ class AppFlow {
   }
 
   void open(Screen s) {
-    if (busy) return;
+    if (busy || scanning) return;
     msg = null;
     _go(s);
     _tell();
@@ -543,7 +551,7 @@ class AppFlow {
 
   /// Switches the tab: the stack is never deeper than home and one more.
   Future<void> tab(Screen s) async {
-    if (busy || unsure || !approved) return;
+    if (busy || scanning || unsure || !approved) return;
     msg = null;
     stack = s == Screen.home ? [Screen.home] : [Screen.home, s];
     _tell();
@@ -554,7 +562,7 @@ class AppFlow {
   // Codes ------------------------------------------------------------------
 
   void askPhone(Purpose p) {
-    if (busy) return;
+    if (busy || scanning) return;
     if (locked) {
       // Forgot the PIN on the lock screen: what was open is closed.
       _forget();
@@ -625,7 +633,7 @@ class AppFlow {
         _code = code;
         if (otp!.faceRequired) {
           // The code is checked together with the scan.
-          challenge = null;
+          _endScan();
           _go(Screen.facePhoto);
         } else {
           await _verifyPhone(code);
@@ -633,7 +641,7 @@ class AppFlow {
         return;
       }
       final j = await api.verifyOtp(otp!.phone, code);
-      challenge = null;
+      _endScan();
       if (purpose == Purpose.reset) {
         _resetToken = j['reset_token'] as String?;
         _swap(j['face_required'] == true ? Screen.facePhoto : Screen.newPin);
@@ -647,7 +655,7 @@ class AppFlow {
         final t = otp!;
         otp = OtpTicket(t.phone, t.expiresAt, t.resendAt, t.demoOtp, true);
         _code = code;
-        challenge = null;
+        _endScan();
         if (screen != Screen.facePhoto) _go(Screen.facePhoto);
         return;
       }
@@ -737,11 +745,86 @@ class AppFlow {
     await _phoneChanged();
   }
 
-  // Photo scans: forgotten PIN, new number, large transfer -------------------
+  // Face scans ---------------------------------------------------------------
 
-  Future<void> startPhotos() => _run(() async {
+  /// Between two questions to the server; it allows 200 a minute.
+  Duration stepPause;
+
+  /// The person needs a moment to turn, so a hint waits this long.
+  static const hintAfter = Duration(milliseconds: 1500);
+
+  /// The challenge dies after two minutes, and the photos still have to be sent.
+  static const scanFor = Duration(seconds: 100);
+
+  /// A scan is running: the person is at step [step] of [steps].
+  bool scanning = false;
+  int step = 0;
+
+  /// That step was done just now.
+  bool good = false;
+
+  /// What to tell the person, such as `wrong_way`. Empty: nothing.
+  String hint = '';
+
+  /// The photo that passed each step. The last request sends exactly these.
+  List<Uint8List> _shots = [];
+
+  /// Goes up when a scan ends, so that whatever is still on its way for it is thrown away.
+  int _scan = 0;
+
+  List<String> get steps => scanSteps(challenge?.actions ?? const []);
+
+  /// All photos are there but did not arrive: they can be sent again without another scan.
+  bool get canResend =>
+      !scanning && challenge != null && _shots.length == steps.length;
+
+  void _endScan() {
+    _scan++;
+    scanning = good = false;
+    step = 0;
+    hint = '';
     challenge = null;
+    _shots = [];
+  }
+
+  /// The camera is gone, or the person left.
+  void stopScan([String? why]) {
+    if (!scanning) return;
+    _endScan();
+    msg = why == null ? null : Msg(why);
+    _tell();
+  }
+
+  /// One whole scan. [grab] takes a photo with the front camera, not mirrored; null when there is none yet.
+  /// The next step comes only when the server has seen this one, never by the clock.
+  Future<void> scan(Future<Uint8List?> Function() grab) async {
+    if (busy || scanning) return;
+    await _run(_newChallenge);
+    final c = challenge;
+    if (c == null || busy) return;
+    final n = _scan;
+    try {
+      if (!await _follow(c, grab, n)) return;
+    } on Object catch (e, s) {
+      onBug?.call(e, s);
+      if (n == _scan) {
+        _endScan();
+        msg = const Msg('unknown', args: {'id': 'app'});
+        _tell();
+      }
+      return;
+    }
+    await sendFace();
+  }
+
+  Future<void> _newChallenge() async {
+    _endScan();
     faceLock = null;
+    if (screen == Screen.face)
+      return _kyc(() async {
+        challenge = await api.kycChallenge(_sid!, _stoken!);
+      });
+    if (screen != Screen.facePhoto) return;
     try {
       challenge = await switch (purpose) {
         Purpose.reset => api.resetChallenge(_resetToken!),
@@ -752,7 +835,159 @@ class AppFlow {
       if (e.code == 'face_not_needed') return _withoutFace();
       rethrow;
     }
-  });
+  }
+
+  /// Goes through the steps. True once there is a good photo of each.
+  Future<bool> _follow(
+    Challenge c,
+    Future<Uint8List?> Function() grab,
+    int n,
+  ) async {
+    final end = now().add(scanFor), total = steps.length;
+    var since = now(), lost = 0;
+    void at(int i) {
+      step = i;
+      good = false;
+      hint = '';
+      since = now();
+      _tell();
+    }
+
+    bool stop(Msg m) {
+      _endScan();
+      msg = m;
+      _tell();
+      return false;
+    }
+
+    scanning = true;
+    _shots = [];
+    at(0);
+    while (true) {
+      if (!now().isBefore(end)) return stop(const Msg('scan_slow'));
+      final asked = now();
+      var pause = stepPause;
+      Msg? trouble;
+      try {
+        final shot = await grab();
+        if (n != _scan) return false;
+        if (shot == null) {
+          trouble = const Msg('cam_error');
+        } else {
+          final a = await api.faceStep(c.id, step, shot);
+          if (n != _scan) return false;
+          lost = 0;
+          if (a.done) {
+            _shots.add(shot);
+            good = true;
+            hint = '';
+            if (step + 1 == total) {
+              scanning = false;
+              return true;
+            }
+            _tell();
+            await _wait(stepPause * 2); // a moment to see it
+            if (n != _scan) return false;
+            at(step + 1);
+            continue;
+          }
+          final h = a.hint == 'not_yet' || now().difference(since) < hintAfter
+              ? ''
+              : a.hint;
+          if (h != hint) {
+            hint = h;
+            _tell();
+          }
+        }
+      } on NetworkError {
+        trouble = const Msg('net');
+      } on ApiError catch (e) {
+        if (n != _scan) return false;
+        switch (e.code) {
+          case 'challenge_invalid':
+            return stop(const Msg('challenge_invalid'));
+          case 'bad_step':
+            // The server has not seen the steps before this one: begin again with looking straight.
+            trouble = const Msg('challenge_invalid');
+            _shots = [];
+            at(0);
+          case 'rate_limited':
+            trouble = Msg('too_fast', args: {'s': e.retryAfter ?? 60});
+            pause = stepPause * 3 * (e.retryAfter ?? 1).clamp(1, 20);
+          case 'invalid_image':
+            trouble = const Msg('invalid_image');
+          default:
+            trouble = e.status >= 500
+                ? const Msg('busy_service')
+                : Msg('unknown', args: {'id': e.requestId ?? e.code});
+        }
+      }
+      if (n != _scan) return false;
+      if (trouble != null) {
+        if (++lost > 5) return stop(trouble);
+        if (pause == stepPause) pause = stepPause * 2;
+      }
+      // Counted from the question, so that a slow answer does not make the wait longer.
+      await _wait(pause - now().difference(asked));
+      if (n != _scan) return false;
+    }
+  }
+
+  static Future<void> _wait(Duration d) =>
+      d > Duration.zero ? Future<void>.delayed(d) : Future<void>.value();
+
+  /// The photos are with the server, which looks at all of them again.
+  bool judging = false;
+
+  /// Sends the photos of the scan, also after a lost connection.
+  Future<void> sendFace() async {
+    if (busy || !canResend) return;
+    judging = true;
+    good = false;
+    await _run(() => _sendFace(challenge!, _shots));
+    judging = false;
+  }
+
+  Future<void> _sendFace(Challenge c, List<Uint8List> all) async {
+    if (screen == Screen.face) return _kyc(() => _sendKycFace(c, all));
+    _endScan(); // answered once, right or wrong
+    try {
+      switch (purpose) {
+        case Purpose.reset:
+          await api.resetFace(_resetToken!, c.id, all);
+          _swap(Screen.newPin);
+        case Purpose.changePhone:
+          await _verifyPhone(_code!, challenge: c.id, frames: all);
+        default:
+          await _confirm(all, challengeId: c.id);
+      }
+    } on ApiError catch (e) {
+      if (_faceProblem(e) || _codeProblem(e)) return;
+      rethrow;
+    }
+  }
+
+  Future<void> _sendKycFace(Challenge c, List<Uint8List> all) async {
+    final FaceResult r;
+    try {
+      r = await api.kycFace(_sid!, _stoken!, c.id, all);
+    } on ApiError catch (e) {
+      // Too many requests, or a fault at the server: the same photos may go once more.
+      if (e.status < 500 && e.code != 'rate_limited') _endScan();
+      rethrow;
+    }
+    _endScan();
+    faceLeft = r.left;
+    if (r.passed || (r.problem == 'not_verified' && r.left <= 0)) {
+      missing.remove('face');
+      _kycStep();
+      if (!r.passed) msg = const Msg('face_human');
+    } else {
+      msg = r.problem == 'not_verified'
+          ? Msg('p_not_verified', args: {'n': r.left})
+          : Msg('p_${r.problem}');
+    }
+  }
 
   Future<void> _withoutFace() async {
     switch (purpose) {
@@ -764,26 +999,6 @@ class AppFlow {
         await _confirm(null);
     }
   }
-
-  Future<void> sendPhotos(List<Uint8List> frames) => _run(() async {
-    final c = challenge;
-    if (c == null) return;
-    challenge = null; // answered once, right or wrong
-    try {
-      switch (purpose) {
-        case Purpose.reset:
-          await api.resetFace(_resetToken!, c.id, frames);
-          _swap(Screen.newPin);
-        case Purpose.changePhone:
-          await _verifyPhone(_code!, challenge: c.id, frames: frames);
-        default:
-          await _confirm(frames, challengeId: c.id);
-      }
-    } on ApiError catch (e) {
-      if (_faceProblem(e) || _codeProblem(e)) return;
-      rethrow;
-    }
-  });
 
   bool _faceProblem(ApiError e) {
     if (e.code == 'challenge_invalid') {
@@ -869,8 +1084,9 @@ class AppFlow {
     if (busy || approved || me == null || me!.kyc == KycStatus.needsReview)
       return;
     if (!canResume) {
+      _dropTerms();
       if (screen != Screen.consent) open(Screen.consent);
-      return;
+      return loadTerms();
     }
     await _run(
       () => _kyc(() async {
@@ -880,13 +1096,61 @@ class AppFlow {
     );
   }
 
-  Future<void> beginKyc() => _run(() async {
+  /// What to agree to before the check. Null while it loads, and when it did not come.
+  Terms? terms;
+  bool termsLoading = false;
+  int _termsAsk = 0;
+
+  void _dropTerms() {
+    _termsAsk++;
+    termsLoading = false;
+    terms = null;
+  }
+
+  /// Asked each time the screen comes up: the bank may have changed the text since.
+  /// [again]: the person pressed the button for it, so the old message goes.
+  Future<void> loadTerms({bool again = false}) async {
+    if (screen != Screen.consent || canResume || termsLoading && terms == null)
+      return;
+    _dropTerms();
+    final n = _termsAsk;
+    termsLoading = true;
+    if (again) msg = null;
+    _tell();
+    Terms? t;
+    ApiError? bad;
     try {
+      t = await api.terms(lang);
+    } on NetworkError {
+      if (n == _termsAsk) msg = const Msg('net');
+    } on ApiError catch (e) {
+      bad = e;
+    } on Object catch (e, s) {
+      onBug?.call(e, s);
+    }
+    if (n != _termsAsk) return;
+    termsLoading = false;
+    terms = t;
+    if (bad != null) await _failed(bad);
+    _tell();
+  }
+
+  /// [agreed]: the box under the text was ticked. It is not needed when the person agreed to this version before.
+  Future<void> beginKyc({bool agreed = false}) => _run(() async {
+    final t = terms;
+    if (t == null || t.due && !agreed) return;
+    try {
+      if (t.due) await api.agree(t);
       final j = await api.openKyc();
       _sid = '${j['session_id']}';
       _stoken = '${j['session_token']}';
       kycUntil = DateTime.parse('${j['expires_at']}');
     } on ApiError catch (e) {
+      if (e.code == 'consent_outdated' || e.code == 'consent_required') {
+        _dropTerms(); // changed just now: the new text is loaded and shown
+        msg = const Msg('consent_new');
+        return;
+      }
       if (e.code != 'kyc_not_needed') rethrow;
       await _enter();
       return;
@@ -895,7 +1159,8 @@ class AppFlow {
     missing = {'document_front', 'document_back', 'face'};
     reviewed = false;
     faceLeft = 3;
-    challenge = null;
+    _endScan();
+    _dropTerms();
     await store.write('kycId', _sid!);
     await store.write('kycToken', _stoken!);
     await store.write('kycReviewed', '0');
@@ -915,7 +1180,7 @@ class AppFlow {
       : !reviewed
       ? Screen.review
       : missing.contains('face')
-      ? Screen.faceVideo
+      ? Screen.face
       : Screen.ready;
 
   void _kycStep() => stack = [Screen.consent, _nextStep];
@@ -937,7 +1202,8 @@ class AppFlow {
             'invalid_session_token' ||
             'session_not_found':
           await _dropKyc();
-          challenge = null;
+          _endScan();
+          _dropTerms();
           _root(Screen.consent);
           msg = const Msg('kyc_restart');
         case 'session_closed':
@@ -953,10 +1219,10 @@ class AppFlow {
           _kycStep();
           msg = const Msg('steps_missing');
         case 'challenge_invalid':
-          challenge = null;
+          _endScan();
           // Sent before, and the answer got lost: the session knows whether that scan passed.
           _readSession(await api.session(_sid!, _stoken!));
-          if (screen == Screen.faceVideo && !missing.contains('face')) {
+          if (screen == Screen.face && !missing.contains('face')) {
             _kycStep();
           } else {
             msg = const Msg('challenge_invalid');
@@ -1015,41 +1281,6 @@ class AppFlow {
       reviewed = true;
       await store.write('kycReviewed', '1');
       _kycStep();
-    }),
-  );
-
-  Future<void> startVideo() => _run(
-    () => _kyc(() async {
-      challenge = null;
-      challenge = await api.kycChallenge(_sid!, _stoken!);
-    }),
-  );
-
-  Future<void> sendVideo(Uint8List mp4) => _run(
-    () => _kyc(() async {
-      final c = challenge;
-      if (c == null) return;
-      final FaceResult r;
-      try {
-        r = await api.kycVideo(_sid!, _stoken!, c.id, mp4);
-      } on ApiError catch (e) {
-        // A refused file leaves the challenge usable, but its two minutes run on.
-        if (e.code.contains('video') &&
-            c.expiresAt.isBefore(now().add(const Duration(seconds: 45))))
-          challenge = null;
-        rethrow;
-      }
-      challenge = null;
-      faceLeft = r.left;
-      if (r.passed || (r.problem == 'not_verified' && r.left <= 0)) {
-        missing.remove('face');
-        _kycStep();
-        if (!r.passed) msg = const Msg('face_human');
-      } else {
-        msg = r.problem == 'not_verified'
-            ? Msg('p_not_verified', args: {'n': r.left})
-            : Msg('p_${r.problem}');
-      }
     }),
   );
 
@@ -1294,7 +1525,7 @@ class AppFlow {
   Future<void> enterPin(String pin) => _run(() async {
     _pin = pin;
     if (transfer!.needsFace) {
-      challenge = null;
+      _endScan();
       _go(Screen.facePhoto);
     } else {
       await _confirm(null);
@@ -1304,7 +1535,7 @@ class AppFlow {
   void _expired() {
     transfer = null;
     _pin = null;
-    challenge = null;
+    _endScan();
     unsure = false;
     _undo();
     msg = const Msg('transfer_expired');
@@ -1345,7 +1576,7 @@ class AppFlow {
           await _failed(e);
           _backTo(Screen.pin);
         case 'face_required':
-          challenge = null;
+          _endScan();
           if (screen != Screen.facePhoto) _go(Screen.facePhoto);
         case 'transfer_expired':
           _expired();
@@ -1362,7 +1593,7 @@ class AppFlow {
 
   /// No answer to the confirmation: look at the order before trying again.
   Future<void> _check() async {
-    challenge = null;
+    _endScan();
     unsure = true;
     _backTo(Screen.confirm);
     try {
@@ -1390,7 +1621,7 @@ class AppFlow {
   Future<void> _paid() async {
     unsure = false;
     _pin = null;
-    challenge = null;
+    _endScan();
     stack = [Screen.home, Screen.done];
     if (save && !alreadySaved) {
       try {

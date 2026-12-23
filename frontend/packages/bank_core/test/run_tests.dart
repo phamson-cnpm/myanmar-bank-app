@@ -19,6 +19,25 @@ class FakeBio implements Biometrics {
   Future<bool> authenticate(String reason) async => ok;
 }
 
+Future<Uint8List?> grab() async => img;
+
+/// Passes everything on, and keeps what was sent about a face or a consent.
+class Tap implements Transport {
+  Tap(this.to);
+  final Transport to;
+  final sent = <ApiRequest>[];
+
+  /// Something that happens while the request is on its way.
+  void Function(ApiRequest)? during;
+  @override
+  Future<ApiResponse> send(ApiRequest r) {
+    during?.call(r);
+    if (r.path.contains('face') || r.path.contains('consent')) sent.add(r);
+    if (sent.length > 2000) sent.clear();
+    return to.send(r);
+  }
+}
+
 class _Odd implements Transport {
   @override
   Future<ApiResponse> send(ApiRequest r) async =>
@@ -28,13 +47,14 @@ class _Odd implements Transport {
 class World {
   World() {
     server = MockServer(clock: () => t);
+    tap = Tap(server);
     f = _new();
   }
 
   /// Whether names can be looked up, as in the demo.
   bool names = false;
   AppFlow _new() => AppFlow(
-    net: server,
+    net: tap,
     store: store,
     bio: bio,
     now: () => server.now,
@@ -46,6 +66,7 @@ class World {
   final store = MemoryStore();
   final bio = FakeBio();
   late final MockServer server;
+  late final Tap tap;
   late AppFlow f;
 
   /// Kills the app and opens it again on the same phone.
@@ -66,7 +87,29 @@ class World {
   }
 
   void after(Duration d) => server.advance(d);
-  List<Uint8List> get frames => List.filled(f.challenge?.frames ?? 4, img);
+
+  /// The next scan goes well, but its photos do not arrive, or the answer to them gets lost.
+  void loseFace([String how = 'after']) =>
+      server.outages.addAll([...List.filled(5, 'ok'), how]);
+
+  /// The photos sent at the end of the last scan, by their first byte.
+  List<int> get photosSent => [
+    for (final p
+        in tap.sent.lastWhere((r) => r.files?.first.field == 'frames').files!)
+      p.bytes.first,
+  ];
+  List<String> get asked => [
+    for (final r in tap.sent)
+      if (r.path == '/v1/face/step') r.fields!['step']!,
+  ];
+
+  /// Up to the face scan of the eKYC.
+  Future<void> toFace() async {
+    await signUp();
+    await cards();
+    await f.confirmFields({});
+    eq(f.screen, Screen.face);
+  }
 
   /// A new number with a PIN: the papers come next.
   Future<void> signUp() async {
@@ -79,7 +122,7 @@ class World {
   }
 
   Future<void> cards() async {
-    await f.beginKyc();
+    await f.beginKyc(agreed: true);
     await f.sendCard(img);
     await f.sendCard(img);
   }
@@ -87,8 +130,7 @@ class World {
   Future<void> toReady() async {
     await cards();
     await f.confirmFields({});
-    await f.startVideo();
-    await f.sendVideo(img);
+    await f.scan(grab);
   }
 
   Future<void> verified({bool withBio = false}) async {
@@ -362,13 +404,11 @@ Future<void> main() async {
       await w.f.sendCode(ph);
       await w.f.enterCode('123456');
       eq(w.f.screen, Screen.facePhoto);
-      await w.f.startPhotos();
       w.server.faceProblems.add('not_verified');
-      await w.f.sendPhotos(w.frames);
+      await w.f.scan(grab);
       eq(w.f.msg!.args['n'], 2);
       eq(w.f.challenge, null, 'phai xin dong tac moi');
-      await w.f.startPhotos();
-      await w.f.sendPhotos(w.frames);
+      await w.f.scan(grab);
       eq(w.f.screen, Screen.newPin);
       await w.f.setPin(pin2);
       eq(w.f.screen, Screen.home);
@@ -402,20 +442,20 @@ Future<void> main() async {
       'not_verified',
     ]);
     for (var i = 0; i < 4; i++) {
-      await w.f.startPhotos();
-      await w.f.sendPhotos(w.frames);
+      await w.f.scan(grab);
     }
     eq(w.f.msg!.key, 'face_locked');
-    await w.f.startPhotos();
+    await w.f.scan(grab);
     eq(w.f.msg!.key, 'face_locked');
+    yes(!w.f.scanning);
   });
 
   // eKYC -----------------------------------------------------------------------
-  test('eKYC tron ven: chup, sua, quay video, gui, duyet, mo tai khoan', (
+  test('eKYC tron ven: chup, sua, quet mat, gui, duyet, mo tai khoan', (
     w,
   ) async {
     await w.signUp();
-    await w.f.beginKyc();
+    await w.f.beginKyc(agreed: true);
     eq(w.f.stack, [Screen.consent, Screen.cardFront]);
     await w.f.sendCard(img);
     eq(w.f.screen, Screen.cardBack);
@@ -429,10 +469,9 @@ Future<void> main() async {
     });
     yes(w.f.fields['father_name']!.edited);
     yes(!w.f.fields['name']!.edited, 'truong khong doi thi khong gui');
-    eq(w.f.screen, Screen.faceVideo);
-    await w.f.startVideo();
-    eq(w.f.challenge!.frames, 4);
-    await w.f.sendVideo(img);
+    eq(w.f.screen, Screen.face);
+    await w.f.scan(grab);
+    eq(w.photosSent.length, 4);
     eq(w.f.screen, Screen.ready);
     await w.f.submitKyc();
     eq(w.f.stack, [Screen.waiting], 'chua duyet thi dung o ngoai');
@@ -466,7 +505,7 @@ Future<void> main() async {
   });
   test('Nam loi anh the deu bao dung va o lai man chup', (w) async {
     await w.signUp();
-    await w.f.beginKyc();
+    await w.f.beginKyc(agreed: true);
     for (final p in [
       'blurry',
       'glare',
@@ -492,16 +531,15 @@ Future<void> main() async {
       eq(w.f.stack, [Screen.consent, s]);
     }
 
-    await w.f.beginKyc();
+    await w.f.beginKyc(agreed: true);
     await resumeAt(Screen.cardFront);
     await w.f.sendCard(img);
     await resumeAt(Screen.cardBack);
     await w.f.sendCard(img);
     await resumeAt(Screen.review);
     await w.f.confirmFields({});
-    await resumeAt(Screen.faceVideo);
-    await w.f.startVideo();
-    await w.f.sendVideo(img);
+    await resumeAt(Screen.face);
+    await w.f.scan(grab);
     await resumeAt(Screen.ready);
     eq(w.calls('POST /me/kyc'), 1, 'khong mo phien moi');
     await w.f.submitKyc();
@@ -514,7 +552,7 @@ Future<void> main() async {
     await w.f.sendCard(img);
     eq(w.f.screen, Screen.review);
     await w.f.confirmFields({});
-    eq(w.f.screen, Screen.faceVideo);
+    eq(w.f.screen, Screen.face);
   });
   test('Chup lai mat sau: khong phai quet mat lai', (w) async {
     await w.signUp();
@@ -536,8 +574,7 @@ Future<void> main() async {
     ]);
     final left = <Object?>[];
     for (var i = 0; i < 4; i++) {
-      await w.f.startVideo();
-      await w.f.sendVideo(img);
+      await w.f.scan(grab);
       left.add(w.f.msg!.args['n']);
     }
     eq(left, [null, 2, 1, null], 'loi ky thuat khong mat luot');
@@ -546,30 +583,418 @@ Future<void> main() async {
     await w.f.submitKyc();
     eq(w.f.screen, Screen.waiting);
   });
-  test('File video bi tu choi: chua mat thu thach, gui lai duoc', (w) async {
-    await w.signUp();
-    await w.cards();
-    await w.f.confirmFields({});
-    for (final e in ['video_too_large', 'video_too_long', 'invalid_video']) {
-      w.server.videoErrors.add(e);
-      if (w.f.challenge == null) await w.f.startVideo();
-      await w.f.sendVideo(img);
-      eq(w.f.msg!.key, e);
-      yes(w.f.challenge != null);
-    }
-    await w.f.sendVideo(img);
+  // Face scan, step by step ----------------------------------------------------
+  test('Quet mat: buoc truoc dung moi sang buoc sau, gui dung anh da dat', (
+    w,
+  ) async {
+    await w.toFace();
+    w.server.stepAsks = 3;
+    var i = 0;
+    final seen = <int>[], good = <int>[];
+    w.f.addListener(() {
+      if (!w.f.scanning) return;
+      if (seen.lastOrNull != w.f.step) seen.add(w.f.step);
+      if (w.f.good) good.add(w.f.step);
+    });
+    await w.f.scan(() async => Uint8List.fromList([++i]));
+    eq(w.asked, ['0', '0', '0', '1', '1', '1', '2', '2', '2', '3', '3', '3']);
+    eq(seen, [0, 1, 2, 3]);
+    eq(good, [0, 1, 2], 'buoc cuoi thi gui luon');
+    eq(w.photosSent, [3, 6, 9, 12], 'dung tam anh server da nhan');
+    eq(w.f.screen, Screen.ready);
+    yes(!w.f.scanning && w.f.challenge == null);
+    final step = w.tap.sent.firstWhere((r) => r.path == '/v1/face/step');
+    eq(step.token, null, 'API nay khong can token');
+    eq(step.files!.single.field, 'frame');
+  });
+  test('Hoi tung buoc nhieu hon 30 lan mot phut: khong dung gioi han phien', (
+    w,
+  ) async {
+    await w.toFace();
+    w.server.stepAsks = 12;
+    await w.f.scan(grab);
+    eq(w.asked.length, 48);
     eq(w.f.screen, Screen.ready);
   });
-  test('Thu thach qua 2 phut: xin cai moi', (w) async {
-    await w.signUp();
-    await w.cards();
-    await w.f.confirmFields({});
-    await w.f.startVideo();
-    w.after(const Duration(minutes: 3));
-    await w.f.sendVideo(img);
+  test('Goi y chi hien sau 1,5 giay, het khi lam dung', (w) async {
+    await w.toFace();
+    w.server.stepHints.addAll([
+      ...List.filled(5, 'wrong_way'),
+      'not_yet',
+      'too_close',
+    ]);
+    final seen = <String>[];
+    Future<Uint8List?> slow() async {
+      w.after(const Duration(milliseconds: 400));
+      seen.add('${w.f.step}${w.f.hint}');
+      return img;
+    }
+
+    await w.f.scan(slow);
+    eq(seen, [
+      '0', '0', '0', '0', // 1.2 s: still nothing
+      '0wrong_way', '0wrong_way', '0', '0too_close', '1', '2', '3',
+    ]);
+    eq(w.f.screen, Screen.ready);
+  });
+  test('Moi goi y va loi deu co chu hai ngon ngu', (w) async {
+    for (final k in [
+      for (final h in [
+        'wrong_way',
+        'too_close',
+        'not_facing_camera',
+        'no_face',
+        'multiple_faces',
+        'face_too_small',
+        'bad_light',
+      ])
+        'h_$h',
+      'p_bad_light', 'p_cut_off', 'scan_slow', 'consent_new', //
+      'recipient_unavailable', 'deletion_requested',
+    ]) {
+      yes(text('en', k) != k && text('my', k) != text('en', k), k);
+    }
+  });
+  test('Qua 100 giay chua xong: dung, moi lam lai, khong mat luot', (w) async {
+    await w.toFace();
+    w.server.stepAsks = 100000;
+    await w.f.scan(() async {
+      w.after(const Duration(seconds: 1));
+      return img;
+    });
+    eq(w.f.msg!.key, 'scan_slow');
+    eq(w.asked.length, 100);
+    yes(!w.f.scanning && w.f.challenge == null && !w.f.canResend);
+    eq(w.server.log.where((l) => l.contains('/face ')).length, 0);
+    w.server.stepAsks = 1;
+    await w.f.scan(grab);
+    eq(w.f.screen, Screen.ready);
+    eq(w.f.faceLeft, 3);
+  });
+  test('bad_step: di lai tu buoc 0 voi anh moi', (w) async {
+    await w.toFace();
+    var i = 0;
+    await w.f.scan(() async {
+      if (++i == 3) w.server.stepErrors.add('bad_step');
+      return Uint8List.fromList([i]);
+    });
+    eq(w.asked, ['0', '1', '2', '0', '1', '2', '3']);
+    eq(w.photosSent, [4, 5, 6, 7], 'khong dung lai anh cu');
+    eq(w.f.screen, Screen.ready);
+  });
+  test('Mat mang, server ban, anh hong, hoi nhanh qua: bo qua vai lan', (
+    w,
+  ) async {
+    await w.toFace();
+    w.server.outages.addAll(['ok', 'before', 'after', 'gateway']);
+    var i = 0;
+    await w.f.scan(() async {
+      if (++i == 6) {
+        w.server.stepErrors.addAll([
+          'invalid_image',
+          'rate_limited',
+          'engine_unavailable',
+        ]);
+      }
+      return img;
+    });
+    eq(w.f.screen, Screen.ready);
+    eq(w.f.msg, null);
+  });
+  test('Mat mang han giua chung: dung va bao, lam lai duoc', (w) async {
+    await w.toFace();
+    w.server.outages.addAll(['ok', 'ok', ...List.filled(6, 'before')]);
+    await w.f.scan(grab);
+    eq(w.f.msg!.key, 'net');
+    eq(w.f.screen, Screen.face);
+    yes(!w.f.scanning && w.f.challenge == null);
+    await w.f.scan(grab);
+    eq(w.f.screen, Screen.ready);
+  });
+  test('Thu thach mat hieu luc giua chung: xin cai moi', (w) async {
+    await w.toFace();
+    var i = 0;
+    await w.f.scan(() async {
+      if (++i == 3) w.after(const Duration(seconds: 125));
+      return img;
+    });
     eq(w.f.msg!.key, 'challenge_invalid');
     eq(w.f.challenge, null);
-    eq(w.f.screen, Screen.faceVideo);
+    eq(w.f.screen, Screen.face);
+  });
+  test('May anh khong ra anh: dung va bao', (w) async {
+    await w.toFace();
+    await w.f.scan(() async => null);
+    eq(w.f.msg!.key, 'cam_error');
+    eq(w.asked, []);
+    yes(!w.f.scanning);
+    await w.f.scan(() async => throw StateError('camera'));
+    eq(w.f.msg!.key, 'unknown');
+    yes(!w.f.scanning);
+    eq(w.bugs.length, 1);
+    w.bugs.clear();
+  });
+  test('Thoat, khoa may, mat camera giua luc quet: dung han, khong gui gi', (
+    w,
+  ) async {
+    await w.toFace();
+    for (final how in ['back', 'stop', 'lock']) {
+      var i = 0;
+      await w.f.scan(() async {
+        if (++i == 3) {
+          if (how == 'back') w.f.back();
+          if (how == 'stop') w.f.stopScan('cam_error');
+          if (how == 'lock') {
+            w.f.paused();
+            w.after(const Duration(minutes: 6));
+            await w.f.resumed();
+          }
+        }
+        return img;
+      });
+      yes(!w.f.scanning && w.f.challenge == null && w.f.step == 0, how);
+      eq(i, 3, how);
+      eq(w.server.log.where((l) => l.contains('/face ')).length, 0, how);
+      if (how == 'back') {
+        eq(w.f.screen, Screen.consent);
+        await w.f.openKyc();
+      }
+      if (how == 'stop') eq(w.f.msg!.key, 'cam_error');
+      if (how == 'lock') {
+        yes(w.f.locked);
+        await w.f.login(pin);
+      }
+      eq(w.f.screen, Screen.face, how);
+    }
+    await w.f.scan(grab);
+    eq(w.f.screen, Screen.ready);
+  });
+  test('Thoat luc cau tra loi dang tren duong: khong con gi sot lai', (
+    w,
+  ) async {
+    await w.toFace();
+    for (final at in ['0', '2', '3']) {
+      w.tap.during = (r) {
+        if (r.path == '/v1/face/step' && r.fields!['step'] == at) w.f.back();
+      };
+      w.tap.sent.clear();
+      await w.f.scan(grab);
+      eq(w.asked.last, at);
+      eq(w.f.screen, Screen.consent);
+      yes(!w.f.scanning && !w.f.good && !w.f.canResend, at);
+      eq([w.f.step, w.f.hint, w.f.challenge, w.f.msg], [0, '', null, null]);
+      eq(w.server.log.where((l) => l.contains('/face ')).length, 0);
+      await w.f.openKyc();
+    }
+    w.tap.during = null;
+    w.tap.sent.clear();
+    await w.f.scan(() async {
+      w.f.back();
+      return img;
+    });
+    eq(w.asked, [], 'da thoat thi khong gui anh vua chup');
+  });
+  test('Dang quet thi viec khac khong chen vao duoc', (w) async {
+    await w.toFace();
+    var i = 0;
+    await w.f.scan(() async {
+      if (++i == 2) {
+        await w.f.scan(grab);
+        await w.f.submitKyc();
+        await w.f.openKyc();
+        w.f.open(Screen.details);
+        w.f.askPhone(Purpose.register);
+        w.f.useAnotherNumber();
+        eq(w.f.stack, [Screen.consent, Screen.face]);
+      }
+      return img;
+    });
+    eq(w.f.screen, Screen.ready);
+    eq(w.server.log.where((l) => l.contains('/face/challenge')).length, 1);
+  });
+  test('Khung hinh tu camera: xoay dung chieu, anh ra la JPEG', (w) async {
+    const n = 48, m = 32; // upright: 32 wide, 48 high
+    int lum(int x, int y) => (x * 7 + y * 3) & 255;
+    int col(int x, int y, int k) => 60 + (x * 5 + y * 2 + k * 40) % 130;
+    (Uint8List, int, int) plane(
+      int w,
+      int h,
+      int turn,
+      int step,
+      int pad,
+      int Function(int, int) at,
+    ) {
+      // What a sensor lying on its side gives: the upright picture turned back.
+      final (sw, sh) = turn % 180 == 0 ? (w, h) : (h, w);
+      final row = sw * step + pad, b = Uint8List(row * sh);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final (sx, sy) = switch (turn) {
+            90 => (y, w - 1 - x),
+            180 => (w - 1 - x, h - 1 - y),
+            270 => (h - 1 - y, x),
+            _ => (x, y),
+          };
+          b[sy * row + sx * step] = at(x, y);
+        }
+      }
+      return (b, row, step);
+    }
+
+    CameraFrame frame(int turn, int step, int pad) =>
+        CameraFrame(turn % 180 == 0 ? m : n, turn % 180 == 0 ? n : m, [
+          plane(m, n, turn, 1, pad, lum),
+          plane(m ~/ 2, n ~/ 2, turn, step, pad, (x, y) => col(x, y, 0)),
+          plane(m ~/ 2, n ~/ 2, turn, step, pad, (x, y) => col(x, y, 1)),
+        ], turn: turn);
+    final up = jpegOf(frame(0, 1, 0));
+    eq(up.take(3).toList(), [0xFF, 0xD8, 0xFF]);
+    eq(up.skip(up.length - 2).toList(), [0xFF, 0xD9]);
+    final at = [
+      for (var i = 0; i < up.length - 1; i++)
+        if (up[i] == 0xFF && up[i + 1] == 0xC0) i,
+    ].first;
+    eq([up[at + 6], up[at + 8]], [n, m], 'cao, rong');
+    for (final turn in [90, 180, 270]) {
+      for (final (step, pad) in [(1, 0), (2, 16)]) {
+        eq(jpegOf(frame(turn, step, pad)), up, 'xoay $turn');
+      }
+    }
+  });
+
+  // Consent --------------------------------------------------------------------
+  test('Noi dung dong y lay tu server, chua dong y thi khong mo phien', (
+    w,
+  ) async {
+    await w.signUp();
+    eq(w.f.terms!.version, '2026-12-23');
+    eq(w.f.terms!.lang, 'en');
+    yes(w.f.terms!.due && w.f.terms!.text.contains('\n- '));
+    eq(w.f.terms!.lines.map((l) => l.$1).toList(), [
+      false, true, true, true, true, false, //
+    ]);
+    yes(w.f.terms!.lines.every((l) => l.$2.isNotEmpty && l.$2[0] != '-'));
+    await w.f.beginKyc();
+    eq(w.f.screen, Screen.consent);
+    eq(w.calls('POST /me/'), 0);
+    await w.f.beginKyc(agreed: true);
+    eq(w.f.screen, Screen.cardFront);
+    eq(w.server.log.where((l) => l.startsWith('POST /me/')).toList(), [
+      'POST /me/consents 200',
+      'POST /me/kyc 200',
+    ]);
+    eq(
+      '${w.tap.sent.last.json}',
+      '{type: ekyc, version: 2026-12-23, lang: en}',
+    );
+  });
+  test('Da dong y roi thi khong hoi lai; ra ban moi thi hoi lai', (w) async {
+    await w.signUp();
+    await w.cards();
+    w.after(const Duration(minutes: 31));
+    await w.f.confirmFields({'name': 'x'});
+    eq(w.f.msg!.key, 'kyc_restart', 'tai noi dung khong xoa thong bao');
+    yes(!w.f.terms!.due);
+    await w.f.beginKyc();
+    eq(w.f.screen, Screen.cardFront);
+    eq(w.calls('POST /me/consents'), 1);
+
+    w.server.termsVersion = '2027-01-15';
+    w.after(const Duration(minutes: 31));
+    await w.f.sendCard(img);
+    eq(w.f.stack, [Screen.consent]);
+    yes(w.f.terms!.due, 'ban moi: phai dong y lai');
+    await w.f.beginKyc();
+    eq(w.f.stack, [Screen.consent]);
+    await w.f.beginKyc(agreed: true);
+    eq(w.f.screen, Screen.cardFront);
+    eq(w.calls('POST /me/consents'), 2);
+  });
+  test('Noi dung doi dung luc khach dang doc: hien ban moi, phai doc lai', (
+    w,
+  ) async {
+    await w.signUp();
+    w.server.termsVersion = 'b';
+    await w.f.beginKyc(agreed: true); // consent_outdated
+    eq(w.f.stack, [Screen.consent]);
+    eq(w.f.msg!.key, 'consent_new');
+    eq(w.f.terms!.version, 'b');
+    yes(w.f.terms!.due);
+    eq(w.calls('POST /me/kyc'), 0);
+    await w.f.beginKyc(agreed: true);
+    eq(w.f.screen, Screen.cardFront);
+    w.after(const Duration(minutes: 31));
+    await w.f.sendCard(img);
+    yes(!w.f.terms!.due);
+    w.server.termsVersion = 'c';
+    await w.f.beginKyc(); // consent_required
+    eq(w.f.stack, [Screen.consent]);
+    eq(w.f.msg!.key, 'consent_new');
+    eq(w.f.terms!.version, 'c');
+    yes(w.f.terms!.due);
+  });
+  test('Doi ngon ngu: noi dung doi theo, gui dung ngon ngu da hien', (w) async {
+    await w.signUp();
+    final a = w.f.setLang('my'), b = w.f.setLang('en'), c = w.f.setLang('my');
+    await Future.wait([a, b, c]);
+    eq(w.f.terms!.lang, 'my');
+    yes(!w.f.termsLoading);
+    await w.f.beginKyc(agreed: true);
+    eq(w.tap.sent.last.json!['lang'], 'my');
+    await w.f.setLang('en');
+    eq(w.f.terms, null, 'dang chup the thi khong tai');
+  });
+  test('Khong tai duoc noi dung: bao, thu lai duoc, khong bat dau bua', (
+    w,
+  ) async {
+    await w.signUp();
+    await w.f.logout();
+    // login, me, then the text
+    w.server.outages.addAll(['ok', 'ok', 'before']);
+    await w.f.login(pin);
+    eq(w.f.stack, [Screen.consent]);
+    eq(w.f.terms, null);
+    eq(w.f.msg!.key, 'net');
+    yes(!w.f.termsLoading);
+    await w.f.loadTerms(again: true);
+    eq(w.f.msg, null);
+    yes(w.f.terms!.due);
+    w.server.outages.add('after');
+    await w.f.beginKyc(agreed: true);
+    eq(w.f.msg!.key, 'net');
+    await w.f.beginKyc(agreed: true);
+    eq(w.f.screen, Screen.cardFront);
+  });
+  test('Server khong bat dong y: khong hoi', (w) async {
+    w.server.termsNeeded = false;
+    await w.signUp();
+    yes(!w.f.terms!.due);
+    await w.f.beginKyc();
+    eq(w.f.screen, Screen.cardFront);
+    eq(w.calls('POST /me/consents'), 0);
+  });
+  test('Con phien do: khong hoi dong y, di tiep', (w) async {
+    await w.signUp();
+    await w.cards();
+    w.server.termsVersion = 'b';
+    await w.restart();
+    final n = w.calls('GET /me/consents');
+    await w.f.login(pin);
+    eq(w.f.stack, [Screen.consent]);
+    yes(w.f.canResume);
+    await w.f.openKyc();
+    eq(w.f.screen, Screen.review);
+    eq(w.calls('GET /me/consents'), n);
+  });
+  test('Dang tai noi dung thi dang xuat: cau tra loi cu bi bo', (w) async {
+    await w.signUp();
+    final slow = w.f.loadTerms();
+    yes(w.f.termsLoading);
+    await w.f.logout();
+    await slow;
+    eq(w.f.terms, null);
+    yes(!w.f.termsLoading);
+    eq(w.f.stack, [Screen.login]);
   });
   test('Phien qua 30 phut: bao va lam lai tu dau', (w) async {
     await w.signUp();
@@ -579,7 +1004,7 @@ Future<void> main() async {
     eq(w.f.stack, [Screen.consent]);
     eq(w.f.msg!.key, 'kyc_restart');
     yes(!w.f.canResume);
-    await w.f.beginKyc();
+    await w.f.beginKyc(agreed: true);
     eq(w.f.screen, Screen.cardFront);
     await w.f.sendCard(img);
     eq(w.f.screen, Screen.cardBack);
@@ -594,7 +1019,7 @@ Future<void> main() async {
     eq(g.stack, [Screen.consent]);
     eq(g.msg!.key, 'kyc_restart');
     yes(!g.canResume);
-    await g.beginKyc();
+    await g.beginKyc(agreed: true);
     eq(g.screen, Screen.cardFront);
   });
   test('Mat mang luc gui ho so: gui lai duoc, khong gui hai ho so', (w) async {
@@ -631,13 +1056,12 @@ Future<void> main() async {
     );
     await w.f.openKyc();
     eq(w.f.stack, [Screen.waiting, Screen.consent]);
-    await w.f.beginKyc();
+    await w.f.beginKyc(agreed: true);
     eq(w.f.screen, Screen.cardFront);
     await w.f.sendCard(img);
     await w.f.sendCard(img);
     await w.f.confirmFields({});
-    await w.f.startVideo();
-    await w.f.sendVideo(img);
+    await w.f.scan(grab);
     await w.f.submitKyc();
     w.server.review(ph, approve: true);
     await w.f.poll();
@@ -748,8 +1172,7 @@ Future<void> main() async {
     await w.signUp();
     await w.cards();
     await w.f.confirmFields({'name': 'မောင်'});
-    await w.f.startVideo();
-    await w.f.sendVideo(img);
+    await w.f.scan(grab);
     await w.f.submitKyc();
     eq(w.f.screen, Screen.waiting, 'sua ten');
     final v = World();
@@ -763,8 +1186,7 @@ Future<void> main() async {
       'not_verified',
     ]);
     for (var i = 0; i < 3; i++) {
-      await v.f.startVideo();
-      await v.f.sendVideo(img);
+      await v.f.scan(grab);
     }
     await v.f.submitKyc();
     eq(v.f.screen, Screen.waiting, 'mat khong khop');
@@ -872,8 +1294,7 @@ Future<void> main() async {
     await w.f.enterPin(pin);
     eq(w.f.screen, Screen.facePhoto);
     eq(w.balance, 3000000);
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     eq(w.f.screen, Screen.done);
     eq(w.balance, 2500000);
   });
@@ -883,14 +1304,11 @@ Future<void> main() async {
     w.f.askPin();
     await w.f.enterPin(pin);
     w.server.faceProblems.addAll(['not_verified', 'multiple_faces']);
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     eq(w.f.msg!.key, 'p_not_verified');
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     eq(w.f.msg!.key, 'p_multiple_faces');
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     eq(w.f.screen, Screen.done);
     eq(w.balance, 2000000);
   });
@@ -899,14 +1317,12 @@ Future<void> main() async {
     await w.toConfirm(1000000);
     w.f.askPin();
     await w.f.enterPin('000000');
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     eq(w.f.stack, [Screen.home, Screen.transfer, Screen.confirm, Screen.pin]);
     eq(w.f.msg!.args['n'], 4);
     await w.f.enterPin(pin);
     eq(w.f.screen, Screen.facePhoto);
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     eq(w.f.screen, Screen.done);
   });
   test('Mat mang, tien DA tru: bao thanh cong, khong tru lan hai', (w) async {
@@ -969,20 +1385,27 @@ Future<void> main() async {
     eq(w.f.screen, Screen.done);
     eq(w.balance, 2900000);
   });
-  test('Gui video xong mat cau tra loi: gui lai file cu, khong phai quay lai', (
+  test('Gui anh mat xong mat cau tra loi: gui lai anh cu, khong quet lai', (
     w,
   ) async {
-    await w.signUp();
-    await w.cards();
-    await w.f.confirmFields({});
-    await w.f.startVideo();
-    w.server.outages.add('after');
-    await w.f.sendVideo(img);
-    eq(w.f.msg!.key, 'net');
-    yes(w.f.challenge != null, 'con thu thach thi con gui lai duoc');
-    await w.f.sendVideo(img);
-    eq(w.f.screen, Screen.ready);
-    eq(w.f.msg, null);
+    await w.toFace();
+    for (final how in ['before', 'after']) {
+      w.loseFace(how);
+      await w.f.scan(grab);
+      eq(w.f.msg!.key, 'net');
+      yes(w.f.canResend, 'con thu thach thi con gui lai duoc');
+      final n = w.asked.length;
+      await w.f.sendFace();
+      eq(w.asked.length, n);
+      eq(w.f.screen, Screen.ready);
+      eq(w.f.msg, null);
+      yes(!w.f.canResend);
+      if (how == 'before') {
+        w.f.retake(front: true);
+        await w.f.sendCard(img);
+        await w.f.confirmFields({});
+      }
+    }
   });
   test('Server tra du lieu la: bao loi chung, khong treo', (w) async {
     await w.signUp();
@@ -1046,12 +1469,11 @@ Future<void> main() async {
     await g.sendCode('09773333333');
     await g.enterCode('123456');
     await g.setPin(pin);
-    await g.beginKyc();
+    await g.beginKyc(agreed: true);
     await g.sendCard(img);
     await g.sendCard(img);
     await g.confirmFields({});
-    await g.startVideo();
-    await g.sendVideo(img);
+    await g.scan(grab);
     await g.submitKyc();
     s.review('09773333333', approve: true);
     await g.poll();
@@ -1061,8 +1483,7 @@ Future<void> main() async {
       a.askPin();
       await a.enterPin(pin);
       if (a.screen == Screen.facePhoto) {
-        await a.startPhotos();
-        await a.sendPhotos(List.filled(a.challenge!.frames, img));
+        await a.scan(grab);
       }
       eq(a.screen, Screen.done);
     }
@@ -1500,17 +1921,14 @@ Future<void> main() async {
     yes(w.f.otp!.faceRequired);
     await w.f.enterCode('111111');
     eq(w.f.screen, Screen.facePhoto, 'ma duoc kiem cung luc voi khuon mat');
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     eq(w.f.screen, Screen.otp);
     eq(w.f.msg!.key, 'otp_wrong');
     await w.f.enterCode('123456');
     w.server.faceProblems.add('not_verified');
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     eq(w.f.screen, Screen.facePhoto, 'OTP van dung duoc');
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     eq(w.f.stack, [Screen.home, Screen.profile]);
     eq(w.f.phone, '+959779999999');
     await w.f.logout();
@@ -1526,11 +1944,10 @@ Future<void> main() async {
         w.f.openChangePhone();
         await w.f.sendCode(to, pin: pin);
         await w.f.enterCode('123456');
-        await w.f.startPhotos();
-        w.server.outages.add('after');
+        w.loseFace();
         if (to.endsWith('8'))
           w.server.outages.add('before'); // the question after it is lost too
-        await w.f.sendPhotos(w.frames);
+        await w.f.scan(grab);
         if (to.endsWith('8')) {
           eq(w.f.msg!.key, 'net');
           await w.f.refresh();
@@ -1578,8 +1995,7 @@ Future<void> main() async {
     eq(w.f.stack, [Screen.login, Screen.phone]);
     await w.f.sendCode(ph);
     await w.f.enterCode('123456');
-    await w.f.startPhotos();
-    await w.f.sendPhotos(w.frames);
+    await w.f.scan(grab);
     await w.f.setPin(pin2);
     eq(w.f.screen, Screen.home);
   });
@@ -1665,19 +2081,13 @@ Future<void> main() async {
       yes(true);
     }
   });
-  test('Kich ban quay mat: video duoi 30 giay, so anh dung', (w) async {
-    const acts = ['turn_right', 'turn_left', 'move_closer'];
-    final v = videoCues(acts);
-    yes(cueTotal(v) < const Duration(seconds: 15));
-    eq(v.first.key, 'straight');
-    eq(v.last.key, 'then_straight');
-    yes(v.first.length >= const Duration(seconds: 1));
-    eq(photoCues(acts).where((c) => c.photo).length, 4);
-    for (final c in [...v, ...photoCues(acts)]) {
-      yes(textKeys.contains(c.key));
+  test('Cac buoc quet mat: nhin thang truoc, roi tung dong tac', (w) async {
+    final s = scanSteps(['turn_left', 'move_closer']);
+    eq(s, ['straight', 'turn_left', 'move_closer']);
+    for (final k in s) {
+      yes(text('my', k) != k && text('en', k) != k, k);
     }
   });
-
   // Text ----------------------------------------------------------------------------------
   test('Moi khoa chu trong code deu co ca hai ngon ngu', (w) async {
     final keys = textKeys.toSet();
@@ -1744,6 +2154,42 @@ Future<void> main() async {
           final code = r.nextInt(10) == 0 ? '111111' : '123456';
           final screen = f.screen;
           seen.add(screen);
+          // Somebody at the camera: slow, off, gone in the middle, or everything as it should be.
+          Future<void> scan() async {
+            if (f.canResend && r.nextInt(5) > 0) return f.sendFace();
+            w.server.stepAsks = pick([1, 1, 2, 5]);
+            if (r.nextInt(6) == 0) w.server.stepHints.add('wrong_way');
+            if (r.nextInt(6) == 0)
+              w.server.stepErrors.add(
+                pick([
+                  'bad_step', 'rate_limited', 'invalid_image', //
+                  'engine_unavailable', 'challenge_invalid',
+                ]),
+              );
+            await f.scan(() async {
+              switch (r.nextInt(120)) {
+                case 0:
+                  f.back();
+                case 1:
+                  f.paused();
+                  w.after(const Duration(minutes: 6));
+                  await f.resumed();
+                case 2:
+                  f.stopScan('cam_error');
+                case 3:
+                  return null;
+                case 4:
+                  w.after(Duration(seconds: pick([1, 30, 110, 130])));
+                case 5:
+                  w.server.outages.addAll(List.filled(7, 'before'));
+              }
+              return img;
+            });
+            w.server.stepHints.clear();
+            w.server.stepErrors.clear();
+          }
+
+          if (r.nextInt(150) == 0) w.server.termsVersion = 'v$i';
           if (f.locked) {
             await f.login(p);
           } else if (r.nextInt(18) == 0) {
@@ -1840,9 +2286,17 @@ Future<void> main() async {
                   case 0:
                     await f.logout();
                   case 1:
+                    await f.beginKyc(agreed: true);
+                  case 2:
                     await f.beginKyc();
+                  case 3:
+                    await f.setLang(pick(['en', 'my']));
+                  case 4:
+                    await f.loadTerms(again: true);
                   default:
-                    f.canResume ? await f.openKyc() : await f.beginKyc();
+                    f.canResume
+                        ? await f.openKyc()
+                        : await f.beginKyc(agreed: true);
                 }
               case Screen.cardFront || Screen.cardBack:
                 await f.sendCard(img);
@@ -1850,10 +2304,8 @@ Future<void> main() async {
                 await f.confirmFields(
                   r.nextBool() ? {} : {'height': '5 ft ${r.nextInt(12)}'},
                 );
-              case Screen.faceVideo:
-                f.challenge == null
-                    ? await f.startVideo()
-                    : await f.sendVideo(img);
+              case Screen.face:
+                await scan();
               case Screen.ready:
                 r.nextInt(8) == 0
                     ? f.retake(front: r.nextBool())
@@ -1945,9 +2397,7 @@ Future<void> main() async {
               case Screen.pin:
                 await f.enterPin(p);
               case Screen.facePhoto:
-                f.challenge == null
-                    ? await f.startPhotos()
-                    : await f.sendPhotos(w.frames);
+                await scan();
               case Screen.done:
                 await f.tab(Screen.home);
               case Screen.people:
@@ -1998,7 +2448,17 @@ Future<void> main() async {
           final g = w.f;
           final where =
               'seed $seed buoc $i tu $screen den ${g.stack} ${g.msg?.key} ${g.msg?.args}';
-          yes(!g.busy, 'treo: $where');
+          yes(
+            !g.busy && !g.scanning && !g.termsLoading && !g.judging,
+            'treo: $where',
+          );
+          if (g.challenge != null)
+            yes(
+              g.canResend && g.screen == Screen.face,
+              'con thu thach: $where',
+            );
+          if (g.screen == Screen.consent && !g.canResume)
+            yes(g.terms != null || g.msg != null, 'khong co noi dung: $where');
           yes(w.bugs.isEmpty, 'loi code: $where ${w.bugs.firstOrNull}');
           yes(
             g.stack.isNotEmpty && g.stack.toSet().length == g.stack.length,

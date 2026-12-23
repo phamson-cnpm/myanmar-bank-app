@@ -140,8 +140,8 @@ class _BankAppState extends State<BankApp> with WidgetsBindingObserver {
     Screen.consent => const ConsentScreen(),
     Screen.cardFront || Screen.cardBack => const CardScreen(),
     Screen.review => ReviewScreen(key: ObjectKey(f.fields)), // new readings, new text boxes
-    Screen.faceVideo => const ScanScreen(video: true),
-    Screen.facePhoto => const ScanScreen(video: false),
+    Screen.face => const ScanScreen(kyc: true),
+    Screen.facePhoto => const ScanScreen(kyc: false),
     Screen.ready => const ReadyScreen(),
     Screen.waiting => const WaitingScreen(),
     Screen.statement => const StatementScreen(),

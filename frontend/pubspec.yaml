@@ -23,7 +23,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
 
-# The iPhone front camera records mirrored video, which the backend refuses.
+# The iPhone front camera gives mirrored pictures, which the backend refuses.
 # This copy differs in one place: see packages/camera_avfoundation/CHANGED.md
 dependency_overrides:
   camera_avfoundation:

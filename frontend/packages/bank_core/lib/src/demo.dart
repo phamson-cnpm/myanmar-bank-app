@@ -23,9 +23,12 @@ Future<void> seedDemo(
   String upTo = 'approved',
 }) async {
   final wait = s.delay, auto = s.autoApprove, img = Uint8List(1);
+  final asks = s.stepAsks, pause = f.stepPause;
   s
     ..delay = Duration.zero
-    ..autoApprove = null;
+    ..autoApprove = null
+    ..stepAsks = 1;
+  f.stepPause = Duration.zero;
   final past = upTo == 'approved';
   if (past) s.advance(const Duration(days: -6));
   try {
@@ -33,12 +36,11 @@ Future<void> seedDemo(
     await f.sendCode(demoPhone);
     await f.enterCode('123456');
     await f.setPin(demoPin);
-    await f.beginKyc();
+    await f.beginKyc(agreed: true);
     await f.sendCard(img);
     await f.sendCard(img);
     await f.confirmFields({});
-    await f.startVideo();
-    await f.sendVideo(img);
+    await f.scan(() async => img);
     await f.submitKyc();
     if (!past) {
       s.advance(AppFlow.checkFor);
@@ -84,7 +86,9 @@ Future<void> seedDemo(
   } finally {
     s
       ..delay = wait
-      ..autoApprove = auto;
+      ..autoApprove = auto
+      ..stepAsks = asks;
+    f.stepPause = pause;
     s.log.clear();
   }
 }

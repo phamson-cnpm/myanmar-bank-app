@@ -1,6 +1,6 @@
 # App ngân hàng Myanmar (Flutter)
 
-Đăng ký, eKYC thẻ NRC, quay mặt bằng video mp4, chuyển tiền, QR, sao kê. Tiếng Anh và tiếng Myanmar.
+Đăng ký, eKYC thẻ NRC, quét mặt từng bước có server chấm, chuyển tiền, QR, sao kê. Tiếng Anh và tiếng Myanmar.
 
 ## Cài lên điện thoại lần đầu
 
@@ -40,7 +40,7 @@ Dùng Apple ID miễn phí thì app chạy 7 ngày rồi phải cài lại. Ph�
 
 **Cập nhật từ bản cũ**
 
-Giải nén đè lên thư mục cũ rồi chạy `flutter pub get`, vì có thêm gói `image_picker` để chọn ảnh có mã QR. Android không phải khai báo gì thêm. Trên Mac chạy lại `dart tool/setup.dart` để thêm dòng `NSPhotoLibraryUsageDescription`.
+Giải nén đè lên thư mục cũ rồi chạy `flutter pub get`. Bản cũ hơn ngày 22/12 chưa có gói `image_picker`: trên Mac chạy lại `dart tool/setup.dart` để thêm dòng `NSPhotoLibraryUsageDescription`.
 
 **Demo hay server thật**
 
@@ -61,7 +61,7 @@ APK cài được ngay. IPA **chưa ký nên chưa cài được lên iPhone**, 
 
 ```
 cd packages/bank_core
-dart run test/run_tests.dart     # 80 bài về luồng và logic, gồm 40.000 thao tác bấm ngẫu nhiên
+dart run test/run_tests.dart     # 100 bài về luồng và logic, gồm 40.000 thao tác bấm ngẫu nhiên
 dart run test/http_tests.dart    # cả luồng qua HTTP thật tới một server chạy tại chỗ
 cd ../..
 flutter test                     # vẽ các màn chính ở 3 cỡ máy, 2 ngôn ngữ
@@ -74,28 +74,42 @@ Chạy nhiều hơn: `SEEDS=3000 dart run test/run_tests.dart` (1,5 triệu thao
 | Chỗ | Việc |
 |---|---|
 | `packages/bank_core/lib/src/flow.dart` | Luật chuyển màn, mọi trạng thái, mọi lỗi. Sửa luồng thì sửa ở đây |
-| `packages/bank_core/lib/src/api.dart` | 34 API và việc làm mới token |
+| `packages/bank_core/lib/src/api.dart` | Các API app dùng và việc làm mới token |
 | `packages/bank_core/lib/src/strings.dart` | Toàn bộ chữ, hai ngôn ngữ |
-| `packages/bank_core/lib/src/scan.dart` | Quay mặt bao lâu, theo thứ tự nào |
+| `packages/bank_core/lib/src/scan.dart` | Thứ tự các bước quét mặt |
+| `packages/bank_core/lib/src/jpeg.dart` | Đổi khung hình camera thành ảnh JPEG, xoay cho đứng |
 | `packages/bank_core/lib/io.dart` | Gọi HTTP, thời gian chờ |
 | `packages/bank_core/lib/src/mock_server.dart` | Server giả cho bản demo và cho test |
 | `lib/parts.dart` | Màu, nút, thẻ cam, bàn phím PIN, biểu đồ |
 | `lib/sign_in.dart`, `kyc.dart`, `money.dart`, `profile.dart`, `notices.dart` | Các màn hình |
 | `lib/send.dart` | Chuyển tiền: màn chính, màn nhập, khung chat, mẫu chuyển tiền, bảng kiểm tra trước khi nhập PIN |
-| `lib/scan.dart` | Vòng sáng quanh khuôn mặt, quay video và chụp ảnh khuôn mặt |
+| `lib/scan.dart` | Vòng sáng quanh khuôn mặt, chữ hướng dẫn và gợi ý |
 | `lib/qr.dart` | Quét QR, đọc QR từ ảnh trong máy, mã QR của tôi |
 | `packages/bank_core/lib/src/qr.dart` | Vẽ mã QR và quy định nội dung mã |
-| `lib/camera.dart` | Chụp ảnh, quay mp4 |
+| `lib/camera.dart` | Mở camera, chụp thẻ, lấy khung hình khi quét mặt |
 | `lib/device.dart` | Keychain/Keystore, Face ID, xóa file tạm |
 
-File mp4 nằm trong thư mục tạm của app và bị xóa ngay khi server trả lời. Chỉ khi mất mạng thì file được giữ để gửi lại. App không lưu PIN.
+Ảnh khuôn mặt chỉ nằm trong bộ nhớ, không ghi ra file. Ảnh thẻ là file tạm và bị xóa ngay sau khi đọc. App không lưu PIN.
+
+## Quét mặt
+
+1. App lấy động tác từ server, rồi cứ khoảng 0,35 giây gửi một khung hình lên `POST /v1/face/step`.
+2. Server trả `done: true` thì app giữ đúng ảnh đó và sang bước sau. Chưa đúng thì hỏi tiếp; sau 1,5 giây mới hiện gợi ý như "Wrong way" hay "Move closer".
+3. Đủ ảnh thì gửi cả bộ: eKYC gửi `/v1/sessions/{id}/face`, chuyển tiền, quên PIN và đổi số gửi `frames` như cũ. Server chấm lại lần cuối.
+4. Quá 100 giây thì dừng và mời làm lại. Gặp `bad_step` thì đi lại từ bước nhìn thẳng. Mất mạng vài lần liền mới báo lỗi. Các trường hợp này không mất lượt.
+
+eKYC không còn quay mp4. Trong video, quay nhầm bên một lần là bị `not_verified` và mất lượt; gửi ảnh thì chỉ tính những ảnh đã đúng. SDK `ekyc_sdk` cũng quét bằng ảnh.
+
+Chỉnh nhịp hỏi: `stepPause` trong `lib/main.dart`. Thời gian chờ gợi ý và giới hạn 100 giây: `hintAfter`, `scanFor` trong `flow.dart`.
 
 ## Luồng vào app
 
 1. Số điện thoại, OTP, đặt PIN.
-2. Đồng ý lưu ảnh và video, chụp hai mặt thẻ NRC, sửa thông tin, quay mặt, gửi.
+2. Đọc và đồng ý nội dung thu thập dữ liệu, chụp hai mặt thẻ NRC, sửa thông tin, quét mặt, gửi.
 3. Gửi xong, app hỏi kết quả 2 giây một lần trong 15 giây (màn "Checking your details"). Backend duyệt ngay thì khách vào thẳng, không thấy màn chờ. Quá 15 giây mới hiện màn chờ nhân viên. Chưa duyệt thì không vào được trang chủ, kể cả khi tắt app mở lại.
 4. Duyệt xong mới hỏi bật Face ID rồi vào trang chủ.
+
+Nội dung đồng ý lấy từ `GET /me/consents/ekyc` theo ngôn ngữ đang chọn, không chép vào app. Đã đồng ý bản hiện hành thì app không hỏi lại. Ngân hàng ra bản mới thì khách phải đồng ý lại trước lần eKYC kế tiếp, không cần cập nhật app.
 
 PIN đặt trước giấy tờ vì backend chỉ mở hồ sơ eKYC cho người đã đăng nhập.
 
@@ -111,18 +125,20 @@ Mở lại app: màn đăng nhập có họ tên, số điện thoại che bớt
 - **Chuyển sang ngân hàng khác:** API chưa có trường ngân hàng, nên bản thật chỉ có Demo Bank. Danh sách ngân hàng trong bản demo nằm ở `demoBanks`.
 - **Khung chat từng người** ghép giao dịch theo tên, vì API không trả số tài khoản của bên kia. Hai người đã lưu trùng tên thì app hiện một dòng báo.
 - **Mẫu chuyển tiền** lưu trong Keychain/Keystore của máy, tối đa 50 mẫu. Gỡ app, đổi máy hoặc đăng nhập số khác thì mất mẫu.
-- **Vòng sáng và chấm dẫn hướng** chạy theo kịch bản, không bám theo mặt thật. Đúng hay sai do server chấm.
+- **Vòng sáng và chấm dẫn hướng** chỉ phía cần quay, không bám theo mặt thật. Sang bước sau là do server trả lời.
+- **Xóa tài khoản:** backend đã có API (`/me/deletion-request`), app chưa có màn này. Hiện app chỉ báo đúng lỗi khi tài khoản đang chờ xóa.
 
 ## Phải thử trên máy thật trước khi giao
 
-1. **Trái, phải không bị lật.** Quay mặt với tờ giấy có chữ, xem video backend nhận được: chữ phải đọc được bình thường. Plugin camera gốc quay ngược trên iPhone, nên `packages/camera_avfoundation` là bản đã sửa một dòng (xem `CHANGED.md`). Thử cả iPhone lẫn Android.
-2. Khung bầu dục: mặt phải nằm gọn trong khung và đủ lớn. Nếu server hay báo mặt quá nhỏ thì tăng kích thước khung trong `RingPainter`.
-3. Ảnh thẻ NRC thật, đủ sáng và thiếu sáng.
-4. Quét QR từ màn hình máy khác, cả khi chưa đăng nhập. Tải lên một ảnh chụp màn hình có mã QR, một ảnh không có mã.
-5. Tắt mạng giữa lúc xác nhận chuyển tiền: app phải hỏi lại server, không trừ hai lần.
-6. Từ chối quyền camera, rồi bật lại trong Cài đặt.
-7. Face ID đúng, sai, bấm hủy.
-8. Người Myanmar đọc lại chữ trong `strings.dart`.
+1. **Trái, phải không bị lật.** Chạy với server thật, quay đúng bên app yêu cầu. Nếu app cứ báo "Wrong way" dù quay đúng thì ảnh đang bị lật. Plugin camera gốc cho ảnh ngược trên iPhone, nên `packages/camera_avfoundation` là bản đã sửa một dòng (xem `CHANGED.md`). Thử cả iPhone lẫn Android.
+2. **Nhịp quét mặt** trên mạng 4G thật: mỗi khung hình khoảng 60 đến 120 KB. Nếu chậm thì tăng `stepPause`.
+3. Khung bầu dục: mặt phải nằm gọn trong khung và đủ lớn. Nếu server hay báo mặt quá nhỏ thì tăng kích thước khung trong `RingPainter`.
+4. Ảnh thẻ NRC thật, đủ sáng và thiếu sáng.
+5. Quét QR từ màn hình máy khác, cả khi chưa đăng nhập. Tải lên một ảnh chụp màn hình có mã QR, một ảnh không có mã.
+6. Tắt mạng giữa lúc xác nhận chuyển tiền: app phải hỏi lại server, không trừ hai lần.
+7. Từ chối quyền camera, rồi bật lại trong Cài đặt.
+8. Face ID đúng, sai, bấm hủy.
+9. Người Myanmar đọc lại chữ trong `strings.dart`.
 
 ## Nếu `setup.dart` không chạy được, làm bằng tay
 

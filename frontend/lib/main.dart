@@ -17,7 +17,7 @@ Future<void> main() async {
   await sweepScans();
 
   final mock = _demo
-      ? MockServer(delay: const Duration(milliseconds: 350), autoApprove: const Duration(seconds: 3))
+      ? (MockServer(delay: const Duration(milliseconds: 350), autoApprove: const Duration(seconds: 3))..stepAsks = 5)
       : null;
   late final AppFlow flow;
   flow = AppFlow(
@@ -30,6 +30,7 @@ Future<void> main() async {
     finder: mock?.find,
     banks: mock == null ? const ['Demo Bank'] : demoBanks,
     lookPause: const Duration(milliseconds: 300),
+    stepPause: const Duration(milliseconds: 350),
   );
   flow.onBug = (e, s) => FlutterError.reportError(FlutterErrorDetails(exception: e, stack: s, library: 'bank_core'));
   await flow.start();

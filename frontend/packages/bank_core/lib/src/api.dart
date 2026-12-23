@@ -3,7 +3,7 @@ import 'dart:typed_data';
 import 'models.dart';
 import 'net.dart';
 
-/// The 34 endpoints, with token handling.
+/// The endpoints that the app uses, with token handling.
 class BankApi {
   BankApi(this._net, this._store, {DateTime Function()? now})
     : now = now ?? DateTime.now;
@@ -230,7 +230,51 @@ class BankApi {
     ),
   );
 
+  // Face scans -------------------------------------------------------------
+
+  /// Asks whether the person is doing step [step] of the scan: 0 is looking straight, then each action in turn.
+  /// It only guides them. It costs no try, and the scan itself is judged again at the end.
+  Future<StepAnswer> faceStep(
+    String challenge,
+    int step,
+    Uint8List frame,
+  ) async => StepAnswer.from(
+    asJson(
+      await _send(
+        ApiRequest(
+          'POST',
+          '/v1/face/step',
+          fields: {'challenge_id': challenge, 'step': '$step'},
+          files: [FilePart('frame', '$step.jpg', 'image/jpeg', frame)],
+        ),
+      ),
+    ),
+  );
+
   // eKYC -------------------------------------------------------------------
+
+  /// What the person agrees to before the check, in the words of the bank.
+  Future<Terms> terms(String lang) async => Terms.from(
+    asJson(
+      await _bank(
+        (t) => ApiRequest(
+          'GET',
+          '/me/consents/ekyc',
+          token: t,
+          query: {'lang': lang},
+        ),
+      ),
+    ),
+  );
+
+  Future<void> agree(Terms t) => _bank(
+    (k) => ApiRequest(
+      'POST',
+      '/me/consents',
+      token: k,
+      json: {'type': 'ekyc', 'version': t.version, 'lang': t.lang},
+    ),
+  );
 
   Future<Json> openKyc() async =>
       asJson(await _bank((t) => ApiRequest('POST', '/me/kyc', token: t)));
@@ -295,25 +339,6 @@ class BankApi {
           token: token,
           fields: {'challenge_id': challenge},
           files: _frames(frames),
-        ),
-      ),
-    ),
-  );
-
-  Future<FaceResult> kycVideo(
-    String id,
-    String token,
-    String challenge,
-    Uint8List mp4,
-  ) async => FaceResult.from(
-    asJson(
-      await _send(
-        ApiRequest(
-          'POST',
-          '/v1/sessions/$id/face/video',
-          token: token,
-          fields: {'challenge_id': challenge},
-          files: [FilePart('video', 'face.mp4', 'video/mp4', mp4)],
         ),
       ),
     ),

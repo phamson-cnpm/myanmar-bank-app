@@ -20,9 +20,10 @@ class HttpTransport implements Transport {
   final Uri base;
   final HttpClient _client;
 
-  /// Reading a card or a video takes the server a while, and the upload comes on top.
-  static Duration timeoutFor(ApiRequest r) => r.path.endsWith('/video')
-      ? const Duration(seconds: 120)
+  /// Reading a card or a face takes the server a while, and the upload comes on top. While somebody holds a pose,
+  /// a late answer is of no use: another photo goes instead.
+  static Duration timeoutFor(ApiRequest r) => r.path.endsWith('/face/step')
+      ? const Duration(seconds: 8)
       : r.isMultipart
       ? const Duration(seconds: 60)
       : const Duration(seconds: 20);

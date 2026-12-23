@@ -16,11 +16,13 @@ class ConsentScreen extends StatefulWidget {
 }
 
 class _ConsentScreenState extends State<ConsentScreen> {
-  bool _agree = false;
+  /// The version and language that the box was ticked for. Another text has to be ticked again.
+  String _agreed = '';
 
   @override
   Widget build(BuildContext context) {
-    final f = context.f, back = f.canGoBack;
+    final f = context.f, back = f.canGoBack, t = f.terms, id = '${t?.version} ${t?.lang}';
+    final agreed = t != null && _agreed == id;
     return Frame(
       title: context.t('consent_t'),
       head: back ? null : const BrandBar(),
@@ -40,6 +42,8 @@ class _ConsentScreenState extends State<ConsentScreen> {
               children: [
                 if (!back) ...[Txt.title(context.t('gate_t')), gap8, Txt.mute(context.t('gate_b')), gap14],
                 const MsgBox(),
+                // First, so that it is in view next to the box to tick, also on a small phone.
+                if (t == null || t.due) ...[_TermsCard(t, f.termsLoading), gap14],
                 const Tips(),
               ],
             ),
@@ -49,21 +53,83 @@ class _ConsentScreenState extends State<ConsentScreen> {
           if (f.canResume)
             Btn(context.t('k_inProgress_a'), context.act.openKyc)
           else ...[
-            Box(
-              child: CheckboxListTile(
-                value: _agree,
-                onChanged: (v) => setState(() => _agree = v ?? false),
-                activeColor: C.orange,
-                controlAffinity: ListTileControlAffinity.leading,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                title: Txt(context.t('consent_ok'), size: 14),
+            if (t != null && t.due) ...[
+              Box(
+                child: CheckboxListTile(
+                  value: agreed,
+                  onChanged: (v) => setState(() => _agreed = v ?? false ? id : ''),
+                  activeColor: C.orange,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  title: Txt(context.t('consent_ok'), size: 14),
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            Btn(context.t('continue'), context.act.beginKyc, on: _agree),
+              const SizedBox(height: 10),
+            ],
+            Btn(context.t('continue'), () => context.act.beginKyc(agreed: agreed), on: t != null && (agreed || !t.due)),
           ],
           if (!back) Btn(context.t('logout'), context.act.logout, plain: true),
         ],
+      ),
+    );
+  }
+}
+
+/// What the person agrees to, word for word as the bank's server sends it.
+class _TermsCard extends StatelessWidget {
+  const _TermsCard(this.terms, this.loading);
+  final Terms? terms;
+  final bool loading;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = terms;
+    return Box(
+      pad: const EdgeInsets.fromLTRB(18, 16, 18, 10),
+      child: SizedBox(
+        width: double.infinity,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (t != null) ...[
+              Txt.bold(t.title, size: 17),
+              gap8,
+              for (final (item, line) in t.lines)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: item
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const SizedBox(
+                              width: 18,
+                              child: Txt('•', w: FontWeight.w800, color: C.vivid),
+                            ),
+                            Expanded(child: Txt(line)),
+                          ],
+                        )
+                      : Txt(line),
+                ),
+            ] else if (loading)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2.5, color: C.vivid),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(child: Txt.mute(context.t('consent_load'))),
+                  ],
+                ),
+              )
+            else ...[
+              Txt(context.t('consent_none')),
+              Btn(context.t('try_again'), () => context.act.loadTerms(again: true), plain: true),
+            ],
+          ],
+        ),
       ),
     );
   }

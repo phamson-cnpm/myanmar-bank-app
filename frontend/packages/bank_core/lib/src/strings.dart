@@ -68,6 +68,14 @@ const _t = <String, (String, String)>{
     'This is your own account.',
     'ဤသည် သင့်ကိုယ်ပိုင် အကောင့်ဖြစ်ပါသည်။',
   ),
+  'recipient_unavailable': (
+    'This account cannot receive money now.',
+    'ဤအကောင့်သည် ယခု ငွေလက်ခံ၍ မရပါ။',
+  ),
+  'deletion_requested': (
+    'You asked the bank to close this account, so this is not possible now.',
+    'အကောင့်ပိတ်ရန် တောင်းဆိုထားသဖြင့် ယခု လုပ်၍မရပါ။',
+  ),
   'image_too_large': (
     'The photo is too large. Take it again.',
     'ဓာတ်ပုံ ကြီးလွန်းပါသည်။ ပြန်ရိုက်ပါ။',
@@ -79,18 +87,6 @@ const _t = <String, (String, String)>{
   'invalid_image': (
     'The photo cannot be read. Take it again.',
     'ဓာတ်ပုံ ဖတ်မရပါ။ ပြန်ရိုက်ပါ။',
-  ),
-  'invalid_video': (
-    'The video cannot be read. Record it again.',
-    'ဗီဒီယို ဖတ်မရပါ။ ပြန်ရိုက်ပါ။',
-  ),
-  'video_too_large': (
-    'The video is too large. Record it again.',
-    'ဗီဒီယို ကြီးလွန်းပါသည်။ ပြန်ရိုက်ပါ။',
-  ),
-  'video_too_long': (
-    'The video is too long. Record it again, a little faster.',
-    'ဗီဒီယို ရှည်လွန်းပါသည်။ ပိုမြန်အောင် ပြန်ရိုက်ပါ။',
   ),
   'otp_wrong': (
     'Wrong code. {n} tries left.',
@@ -123,6 +119,14 @@ const _t = <String, (String, String)>{
   'challenge_invalid': (
     'Time ran out. Start the scan again.',
     'အချိန်ကုန်သွားပါသည်။ စစ်ဆေးမှု ပြန်စပါ။',
+  ),
+  'scan_slow': (
+    'That took too long. Start the scan again.',
+    'အချိန်ကြာလွန်းပါသည်။ စစ်ဆေးမှု ပြန်စပါ။',
+  ),
+  'consent_new': (
+    'The text has changed. Please read it again.',
+    'စာသား ပြောင်းလဲသွားပါသည်။ ကျေးဇူးပြု၍ ပြန်ဖတ်ပါ။',
   ),
   'kyc_restart': (
     'The last check has ended. Please start again.',
@@ -181,6 +185,10 @@ const _t = <String, (String, String)>{
     'That is the other side. Turn the card over.',
     'ကတ်၏ မျက်နှာဘက် မှားနေပါသည်။ လှန်ပါ။',
   ),
+  'p_cut_off': (
+    'Part of the card is missing. Move the phone back a little.',
+    'ကတ်၏ တစ်စိတ်တစ်ပိုင်း မပါပါ။ ဖုန်းကို အနည်းငယ် ခွာပါ။',
+  ),
   'p_no_portrait': (
     'The photo on the card is not clear. Move closer, in good light.',
     'ကတ်ပေါ်ရှိ ဓာတ်ပုံ မကြည်လင်ပါ။ အလင်းကောင်းသောနေရာတွင် နီးကပ်ပါ။',
@@ -200,6 +208,10 @@ const _t = <String, (String, String)>{
   'p_not_facing_camera': (
     'Look straight at the camera first.',
     'ကင်မရာကို တည့်တည့် အရင်ကြည့်ပါ။',
+  ),
+  'p_bad_light': (
+    'Your face is too dark or too bright. Go to an evenly lit place.',
+    'မျက်နှာ မှောင်လွန်း သို့မဟုတ် လင်းလွန်းပါသည်။ အလင်းညီသော နေရာသို့ သွားပါ။',
   ),
   'p_not_verified': (
     'The scan did not match. {n} tries left.',
@@ -347,8 +359,13 @@ const _t = <String, (String, String)>{
   ),
   'consent_3': ('Finish within 30 minutes', '၃၀ မိနစ်အတွင်း ပြီးအောင်လုပ်ပါ'),
   'consent_ok': (
-    'I agree that the bank keeps photos of my card and a video of my face to check who I am.',
-    'ကျွန်ုပ်ကို အတည်ပြုရန် ဘဏ်မှ ကတ်ဓာတ်ပုံနှင့် မျက်နှာဗီဒီယို သိမ်းဆည်းခြင်းကို သဘောတူပါသည်။',
+    'I have read this and I agree.',
+    'ဖတ်ရှုပြီးပါပြီ၊ သဘောတူပါသည်။',
+  ),
+  'consent_load': ('Loading the text', 'စာသားကို ယူနေပါသည်'),
+  'consent_none': (
+    'The text did not load, so the check cannot start yet.',
+    'စာသား မရသေးပါ။ ထို့ကြောင့် စစ်ဆေးမှု မစနိုင်သေးပါ။',
   ),
   'step': ('Step {n} of 4', 'အဆင့် {n} / 4'),
   'front_t': ('Front of your NRC card', 'မှတ်ပုံတင်ကတ် ရှေ့ဘက်'),
@@ -368,9 +385,9 @@ const _t = <String, (String, String)>{
   'retake_front': ('Retake front', 'ရှေ့ဘက် ပြန်ရိုက်'),
   'retake_back': ('Retake back', 'နောက်ဘက် ပြန်ရိုက်'),
   'all_correct': ('These are correct', 'အားလုံး မှန်ပါသည်'),
-  'face_t': ('Record your face', 'မျက်နှာ ဗီဒီယို ရိုက်ပါ'),
+  'face_t': ('Scan your face', 'မျက်နှာကို စစ်ဆေးပါ'),
   'face_pay_t': ('Confirm it is you', 'သင်ဖြစ်ကြောင်း အတည်ပြုပါ'),
-  'tips_t': ('Before you record', 'မရိုက်မီ'),
+  'tips_t': ('Before you start', 'မစတင်မီ'),
   'tip_light': ('Bright place', 'အလင်းကောင်းပါစေ'),
   'tip_eye': ('Phone at eye level', 'မျက်လုံးအမြင့်တွင် ကိုင်ပါ'),
   'tip_bare': (
@@ -388,10 +405,6 @@ const _t = <String, (String, String)>{
   'turn_left': ('Turn to your left', 'ဘယ်ဘက်သို့ လှည့်ပါ'),
   'turn_right': ('Turn to your right', 'ညာဘက်သို့ လှည့်ပါ'),
   'move_closer': ('Move closer', 'နီးကပ်ပါ'),
-  'then_straight': (
-    'Then look straight again',
-    'ပြီးလျှင် တည့်တည့် ပြန်ကြည့်ပါ',
-  ),
   'ready_t': ('Everything is ready', 'အားလုံး အဆင်သင့်ဖြစ်ပါပြီ'),
   'ready_b': (
     'Send your details to the bank. You cannot change them after that.',
@@ -572,6 +585,27 @@ const _t = <String, (String, String)>{
   'fill_oval': ('Until your face fills the oval', 'မျက်နှာ ဘောင်ပြည့်သည်အထိ'),
   'scan_step': ('Step {n} of {m}', 'အဆင့် {n} / {m}'),
   'one_moment': ('One moment, please', 'ခဏစောင့်ပါ'),
+  'step_ok': ('Good', 'ကောင်းပါသည်'),
+  // Hints while the person moves: short, as they are read in a moment
+  'h_wrong_way': (
+    'Wrong way. Turn to the other side',
+    'ဘက်မှားနေသည်။ အခြားဘက်သို့ လှည့်ပါ',
+  ),
+  'h_too_close': (
+    'Too close. Move the phone back a little',
+    'နီးလွန်းသည်။ ဖုန်းကို အနည်းငယ် ခွာပါ',
+  ),
+  'h_not_facing_camera': (
+    'Look straight at the camera',
+    'ကင်မရာကို တည့်တည့်ကြည့်ပါ',
+  ),
+  'h_no_face': ('We cannot see your face', 'သင့်မျက်နှာကို မမြင်ရပါ'),
+  'h_multiple_faces': ('Only one person, please', 'တစ်ယောက်တည်းသာ ရှိပါစေ'),
+  'h_face_too_small': ('Too far. Move closer', 'ဝေးလွန်းသည်။ နီးကပ်ပါ'),
+  'h_bad_light': (
+    'Too dark or too bright. Find even light',
+    'မှောင်လွန်း သို့မဟုတ် လင်းလွန်းသည်။ အလင်းညီသောနေရာ ရှာပါ',
+  ),
   // Transfers
   'to_l': ('Account number', 'အကောင့်နံပါတ်'),
   'add_new': ('Add new', 'အသစ်ထည့်'),
@@ -579,7 +613,7 @@ const _t = <String, (String, String)>{
   'note_l': ('Note', 'မှတ်ချက်'),
   'amount_l': ('Amount', 'ငွေပမာဏ'),
   'confirm_t': ('Check your transfer', 'ငွေလွှဲမှု စစ်ဆေးပါ'),
-  'send_again': ('Send the video again', 'ဗီဒီယို ပြန်ပို့မည်'),
+  'send_again': ('Send again', 'ပြန်ပို့မည်'),
   'cam_denied': (
     'Allow the camera for this app in your phone settings, then come back.',
     'ဖုန်း Settings တွင် ကင်မရာ ခွင့်ပြုပြီး ပြန်လာပါ။',

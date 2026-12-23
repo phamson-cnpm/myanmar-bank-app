@@ -61,8 +61,8 @@ class PhoneBiometrics implements Biometrics {
   }
 }
 
-/// Photos and videos are deleted as soon as the server has them. This clears what a crash left behind, and the copies
-/// of photos chosen for a QR code. It only looks in the temporary folder of the app, never in the gallery.
+/// Photos of the card are deleted as soon as they are read, and the face scan writes no file at all. This clears what a
+/// crash left behind, and the copies of photos chosen for a QR code. It only looks in the temporary folder of the app, never in the gallery.
 Future<void> sweepScans() async {
   try {
     final dir = await getTemporaryDirectory();

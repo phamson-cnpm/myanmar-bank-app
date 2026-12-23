@@ -58,10 +58,8 @@ Future<void> main() async {
   final mock = MockServer(),
       sizes = <String, List<int>>{},
       types = <String, List<String>>{};
-  final video = Uint8List.fromList(
-    List.generate(3000000, (i) => (i * 31 + i ~/ 7) & 255),
-  );
-  Uint8List? gotVideo;
+  final gotSteps = <Uint8List>[];
+  var gotFace = <Uint8List>[];
   var cut = '';
   final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   http.listen((q) async {
@@ -76,7 +74,13 @@ Future<void> main() async {
       types[q.uri.path] = [
         for (final f in m.files) '${f.field} ${f.filename} ${f.contentType}',
       ];
-      if (q.uri.path.endsWith('/video')) gotVideo = m.files.single.bytes;
+      if (q.uri.path.endsWith('/face/step')) {
+        gotSteps.add(m.files.single.bytes);
+        if (auth != null) throw 'API nay khong can token';
+      }
+      if (q.uri.path.endsWith('/face')) {
+        gotFace = [for (final f in m.files) f.bytes];
+      }
     }
     if (b.isNotEmpty && q.contentLength != b.length) throw 'content-length sai';
     final r = ApiRequest(
@@ -124,13 +128,22 @@ Future<void> main() async {
   f.onBug = (e, s) => throw Exception('$e\n$s');
   final rnd = Random(1),
       jpg = Uint8List.fromList(List.generate(400000, (_) => rnd.nextInt(256)));
+  final shots = <Uint8List>[];
+  Future<Uint8List?> grab() async {
+    final b = Uint8List.fromList(
+      List.generate(90000, (i) => (i * 31 + i ~/ 7 + shots.length * 50) & 255),
+    );
+    shots.add(b);
+    return b;
+  }
+
   await f.start();
   f.askPhone(Purpose.register);
   await f.sendCode('09771234567');
   await f.enterCode('123456');
   await f.setPin('246810');
   eq(f.screen, Screen.consent);
-  await f.beginKyc();
+  await f.beginKyc(agreed: true);
   await f.sendCard(jpg);
   await f.sendCard(jpg);
   eq(f.screen, Screen.review);
@@ -140,17 +153,20 @@ Future<void> main() async {
     'မောင်မောင် ကျော်',
     'chu Myanmar phai di va ve nguyen ven',
   );
-  await f.startVideo();
-  await f.sendVideo(video);
+  await f.scan(grab);
   eq(f.screen, Screen.ready);
-  final p = sizes.keys.firstWhere((k) => k.endsWith('/video'));
-  eq(sizes[p], [3000000]);
-  eq(types[p], ['video face.mp4 video/mp4']);
+  final p = sizes.keys.firstWhere((k) => k.endsWith('/face'));
+  eq(types[p], [for (var i = 0; i < 4; i++) 'frames $i.jpg image/jpeg']);
+  eq(types['/v1/face/step'], ['frame 3.jpg image/jpeg']);
+  eq(gotSteps.length, 4);
   var same = true;
-  for (var i = 0; i < video.length; i++) {
-    same = same && video[i] == gotVideo![i];
+  for (var k = 0; k < 4; k++) {
+    same = same && gotFace[k].length == shots[k].length;
+    for (var i = 0; same && i < shots[k].length; i++) {
+      same = shots[k][i] == gotFace[k][i] && shots[k][i] == gotSteps[k][i];
+    }
   }
-  eq(same, true, 'video den server khong doi mot byte');
+  eq(same, true, 'anh den server khong doi mot byte, dung thu tu');
   eq(
     types[sizes.keys.firstWhere((k) => k.endsWith('/documents'))]!.single
         .contains('image/jpeg'),
@@ -166,14 +182,13 @@ Future<void> main() async {
   eq(f.transfer!.note, 'တိုက်ခန်းခ "tháng 12"');
   f.askPin();
   await f.enterPin('246810');
-  await f.startPhotos();
-  await f.sendPhotos([for (var i = 0; i < f.challenge!.frames; i++) jpg]);
+  await f.scan(grab);
   eq(f.screen, Screen.done);
   eq(sizes[sizes.keys.firstWhere((k) => k.endsWith('/confirm'))], [
-    400000,
-    400000,
-    400000,
-    400000,
+    90000,
+    90000,
+    90000,
+    90000,
   ]);
   eq(f.accounts.first.balance, 2400000);
 

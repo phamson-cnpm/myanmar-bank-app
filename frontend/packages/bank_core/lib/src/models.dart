@@ -210,6 +210,37 @@ class Challenge {
   final DateTime expiresAt;
 }
 
+/// Whether the step was done, and if not, what to tell the person.
+class StepAnswer {
+  StepAnswer.from(Json j)
+    : done = j['done'] == true,
+      hint = '${j['hint'] ?? ''}';
+  final bool done;
+  final String hint;
+}
+
+/// The text that the person agrees to before the check. It is shown as the server sends it, never kept in the app:
+/// the bank may change it on any day, and then everybody has to agree again.
+class Terms {
+  Terms.from(Json j)
+    : version = '${j['version']}',
+      lang = '${j['lang']}',
+      title = '${j['title'] ?? ''}',
+      text = '${j['text'] ?? ''}',
+      due = j['required'] != false && j['accepted_at'] == null;
+  final String version, lang, title, text;
+
+  /// The person still has to agree to this version.
+  final bool due;
+
+  /// The text in lines, each with whether it is an item of a list. It is plain text with `- ` before an item.
+  List<(bool, String)> get lines => [
+    for (final l in text.split('\n'))
+      if (l.trim() case final t when t.isNotEmpty)
+        t.startsWith('- ') ? (true, t.substring(2).trim()) : (false, t),
+  ];
+}
+
 class FaceResult {
   FaceResult.from(Json j)
     : passed = j['passed'] == true,

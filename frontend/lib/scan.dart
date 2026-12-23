@@ -1,7 +1,5 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:bank_core/bank_core.dart';
 import 'package:camera/camera.dart' show ResolutionPreset;
@@ -9,17 +7,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'camera.dart';
-import 'device.dart';
 import 'parts.dart';
 
-/// The live scan. For the account check it records one mp4. For the PIN, the phone number and large transfers
-/// it takes one photo for each move, as the guide asks.
-///
-/// A ring of light around the oval shows where to look. It follows the script, not the face: only the server judges
-/// the scan.
+/// The live scan. The server is asked about each picture whether the person does what the ring shows, and only then
+/// comes the next step. At the end the pictures that passed are judged all together. See `AppFlow.scan`.
 class ScanScreen extends StatefulWidget {
-  const ScanScreen({super.key, required this.video});
-  final bool video;
+  const ScanScreen({super.key, required this.kyc});
+
+  /// For opening an account. Otherwise for the PIN, the phone number or a large transfer.
+  final bool kyc;
 
   @override
   State<ScanScreen> createState() => _ScanScreenState();
@@ -29,25 +25,23 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
   static const _glide = Duration(milliseconds: 650);
   final _cam = GlobalKey<CameraBoxState>();
 
-  /// How far the scan is, how far the dot leans (-1 left, 1 right), how much the ring swells for "move closer",
+  /// How many steps are done, how far the dot leans (-1 left, 1 right), how much the ring swells for "move closer",
   /// and the breath of the ring.
   late final _bar = AnimationController(vsync: this, animationBehavior: AnimationBehavior.preserve);
   late final _lean = AnimationController(vsync: this, lowerBound: -1, value: 0, duration: _glide);
   late final _near = AnimationController(vsync: this, duration: _glide);
   late final _beat = AnimationController(vsync: this, duration: const Duration(milliseconds: 4900));
 
-  late bool _tips = widget.video;
-  bool _opening = false, _sending = false;
-  int _run = 0;
-  ScanCue? _cue;
+  late final AppFlow _flow;
+  late bool _tips = widget.kyc;
+  bool _opening = false, _on = false, _good = false;
+  int _step = -1;
 
-  /// When the cue on now began, which step it belongs to, and how many steps there are.
-  Duration _from = Duration.zero;
-  int _step = 1, _steps = 4;
-  String? _err;
-
-  /// Recorded, but the answer never came: it can go again while the challenge lasts.
-  String? _kept, _keptFor;
+  @override
+  void initState() {
+    super.initState();
+    _flow = context.act..addListener(_follow);
+  }
 
   @override
   void didChangeDependencies() {
@@ -61,45 +55,47 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
-    _run++;
+    _flow.removeListener(_follow);
+    scheduleMicrotask(_flow.stopScan); // nothing is left to scan with
     for (final c in [_bar, _lean, _near, _beat]) {
       c.dispose();
     }
-    if (_kept != null) unawaited(deleteQuietly(_kept!));
     super.dispose();
   }
 
-  void _guide(String? key) {
-    final side = switch (key) {
+  /// Moves the ring and the dot along with the scan.
+  void _follow() {
+    final f = _flow, on = f.scanning, step = on ? f.step : -1, good = on && f.good;
+    if (on == _on && step == _step && good == _good) return;
+    // Felt while looking away from the screen: a step is done, or the next one begins.
+    if (good && !_good) {
+      unawaited(HapticFeedback.heavyImpact());
+    } else if (on && step != _step) {
+      unawaited(HapticFeedback.mediumImpact());
+    }
+    _on = on;
+    _step = step;
+    _good = good;
+    final what = on ? f.steps[step] : '';
+    final side = switch (what) {
       'turn_left' => -1.0,
       'turn_right' => 1.0,
       _ => 0.0,
     };
     unawaited(_lean.animateTo(side, curve: Curves.easeInOut));
-    unawaited(_near.animateTo(key == 'move_closer' ? 1.0 : 0.0, curve: Curves.easeInOut));
-  }
-
-  void _rest() {
-    _bar.stop();
-    _bar.value = 0;
-    _guide(null);
-    _cue = null;
-    _sending = false;
-  }
-
-  /// The camera was closed, or failed, in the middle of the scan.
-  void _stop([String? why]) {
-    _run++;
-    if (!mounted) return;
-    setState(() {
-      _rest();
-      _err = why;
-    });
+    unawaited(_near.animateTo(what == 'move_closer' ? 1.0 : 0.0, curve: Curves.easeInOut));
+    final done = on ? (step + (good ? 1 : 0)) / f.steps.length : 0.0;
+    unawaited(
+      _bar.animateTo(
+        done,
+        duration: Duration(milliseconds: on ? 450 : 0),
+        curve: Curves.easeOut,
+      ),
+    );
   }
 
   Future<void> _start() async {
-    final flow = context.act;
-    if (_cue != null || _opening || flow.busy) return;
+    if (_opening || _flow.scanning || _flow.busy) return;
     setState(() {
       _tips = false;
       _opening = true;
@@ -109,107 +105,32 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       if (!mounted) return;
     }
-    if (_cam.currentState?.ready ?? false) await _scan(flow);
-    if (mounted) setState(() => _opening = false);
-  }
-
-  Future<void> _scan(AppFlow flow) async {
-    final run = ++_run;
-    await _drop();
-    // A video that the server refused leaves its challenge usable.
-    final old = flow.challenge;
-    if (old == null || old.expiresAt.difference(flow.now()) < const Duration(seconds: 40)) {
-      await (widget.video ? flow.startVideo() : flow.startPhotos());
-    }
-    final c = flow.challenge;
-    if (c == null || !mounted || run != _run) return;
-    final cues = widget.video ? videoCues(c.actions) : photoCues(c.actions), shots = <Uint8List>[];
-    if (widget.video && !(await _cam.currentState?.record() ?? false)) return _stop('cam_error');
-    if (!mounted || run != _run) return;
-    _steps = c.actions.length + 1;
-    var from = Duration.zero;
-    _bar.duration = cueTotal(cues);
-    unawaited(_bar.forward(from: 0));
-    for (final (i, cue) in cues.indexed) {
-      setState(() {
-        _cue = cue;
-        _from = from;
-        // Looking straight again still belongs to the move before it.
-        _step = (i > 0 && cue.move == 0 ? cues[i - 1].move : cue.move) + 1;
-      });
-      from += cue.length;
-      _guide(cue.key);
-      // Felt while looking away from the screen.
-      unawaited(HapticFeedback.mediumImpact());
-      await Future<void>.delayed(cue.length);
-      if (!mounted || run != _run) return;
-      if (cue.photo) {
-        final b = await _cam.currentState?.photo();
-        if (!mounted || run != _run) return;
-        if (b == null) return _stop('cam_error');
-        shots.add(b);
-      }
-    }
-    if (!widget.video) {
-      _sent();
-      await flow.sendPhotos(shots);
-      if (mounted) setState(_rest);
-      return;
-    }
-    final path = await _cam.currentState?.stop();
-    if (path == null) return _stop('cam_error');
-    if (!mounted || run != _run) return deleteQuietly(path);
-    _kept = path;
-    _keptFor = c.id;
-    await _send();
-  }
-
-  void _sent() {
-    _guide(null);
-    setState(() {
-      _cue = null;
-      _sending = true;
-    });
-  }
-
-  /// The file goes to the server and is then deleted. It stays only while the answer is unknown.
-  Future<void> _send() async {
-    final flow = context.act, path = _kept;
-    if (path == null) return;
-    _err = null;
-    _sent();
-    await flow.sendVideo(await File(path).readAsBytes());
-    if (mounted) setState(_rest);
-    if (flow.msg?.key == 'net' && flow.challenge?.id == _keptFor) return;
-    await _drop();
-  }
-
-  Future<void> _drop() async {
-    final p = _kept;
-    _kept = _keptFor = null;
-    if (mounted) setState(() => _err = null);
-    if (p != null) await deleteQuietly(p);
+    setState(() => _opening = false);
+    if (!(_cam.currentState?.ready ?? false)) return; // the camera says itself what is wrong
+    await _flow.scan(() async => _cam.currentState?.frame());
+    await _cam.currentState?.rest();
   }
 
   static IconData _icon(String key) => switch (key) {
     'turn_left' => Icons.arrow_back_rounded,
     'turn_right' => Icons.arrow_forward_rounded,
     'move_closer' => Icons.zoom_in_map_rounded,
+    'step_ok' => Icons.check_rounded,
     _ => Icons.face_rounded,
   };
 
   @override
   Widget build(BuildContext context) {
-    final f = context.f, cue = _cue, idle = cue == null && !f.busy && !_opening && !_sending;
-    final title = context.t(widget.video ? 'face_t' : 'face_pay_t');
-    final to = !widget.video && f.purpose == Purpose.transfer ? f.transfer : null;
+    final f = context.f, sent = f.busy && f.judging, idle = !f.scanning && !f.busy && !_opening;
+    final title = context.t(widget.kyc ? 'face_t' : 'face_pay_t');
+    final to = !widget.kyc && f.purpose == Purpose.transfer ? f.transfer : null;
     return Stack(
       children: [
         Positioned.fill(
           child: Frame(
             scroll: false,
             title: title,
-            head: idle ? null : SizedBox(height: 52, child: Center(child: Txt.bold(title, size: 17, lines: 1))),
+            head: f.busy ? SizedBox(height: 52, child: Center(child: Txt.bold(title, size: 17, lines: 1))) : null,
             body: Column(
               children: [
                 if (to != null) _paying(context, to),
@@ -217,11 +138,18 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
                   child: CameraBox(
                     key: _cam,
                     front: true,
-                    quality: widget.video ? ResolutionPreset.high : ResolutionPreset.veryHigh,
-                    onLost: _stop,
+                    quality: ResolutionPreset.high,
+                    onLost: _flow.stopScan,
                     over: IgnorePointer(
                       child: CustomPaint(
-                        painter: RingPainter(bar: _bar, lean: _lean, near: _near, beat: _beat, sent: _sending),
+                        painter: RingPainter(
+                          bar: _bar,
+                          lean: _lean,
+                          near: _near,
+                          beat: _beat,
+                          sent: sent,
+                          good: f.good,
+                        ),
                       ),
                     ),
                   ),
@@ -231,8 +159,8 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
             foot: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (idle) MsgBox(own: _err),
-                _card(context, cue),
+                if (idle) const MsgBox(),
+                _card(context, f, sent),
                 if (idle) ...[const SizedBox(height: 10), _button(context, f)],
               ],
             ),
@@ -244,8 +172,8 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
   }
 
   Widget _button(BuildContext context, AppFlow f) {
-    if (_kept != null && f.challenge?.id == _keptFor) return Btn(context.t('send_again'), _send);
-    final go = Btn(context.t(_err != null || f.msg != null ? 'try_again' : 'face_go'), _start);
+    if (f.canResend) return Btn(context.t('send_again'), f.sendFace);
+    final go = Btn(context.t(f.msg != null ? 'try_again' : 'face_go'), _start);
     if (f.faceLock == null) return go;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -279,15 +207,21 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
     ),
   );
 
-  /// What to do now, with how far this step is.
-  Widget _card(BuildContext context, ScanCue? cue) {
-    final wait = cue == null && (_sending || _opening || context.f.busy);
-    final color = _sending ? C.green : C.orange;
-    final say = _sending ? 'checking_face' : (cue?.key ?? 'in_frame');
-    final more = _sending
+  /// What to do now, and what is wrong with it.
+  static Widget _card(BuildContext context, AppFlow f, bool sent) {
+    final what = f.scanning ? f.steps[f.step] : '', wait = !f.scanning && !sent && f.busy, ok = sent || f.good;
+    final color = ok ? C.green : C.orange;
+    final say = sent
+        ? 'checking_face'
+        : f.good
+        ? 'step_ok'
+        : f.scanning
+        ? what
+        : 'in_frame';
+    final more = sent || wait
         ? 'one_moment'
-        : switch (cue?.key) {
-            null => 'hold_still',
+        : switch (what) {
+            '' => 'hold_still',
             'move_closer' => 'fill_oval',
             'turn_left' || 'turn_right' => 'follow_dot',
             _ => 'nose_dot',
@@ -299,67 +233,56 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
         borderRadius: BorderRadius.circular(26),
         border: Border.all(color: C.line),
       ),
-      child: AnimatedBuilder(
-        animation: _bar,
-        builder: (context, _) {
-          final now = (_bar.duration ?? Duration.zero) * _bar.value;
-          final part = cue == null ? 0.0 : (now - _from).inMilliseconds / cue.length.inMilliseconds;
-          return Row(
-            children: [
-              SizedBox.square(
-                dimension: 62,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    CircularProgressIndicator(
-                      value: wait ? null : part.clamp(0.0, 1.0),
-                      strokeWidth: 5,
-                      color: color,
-                      backgroundColor: const Color(0xFFF6E4D9),
+      child: Row(
+        children: [
+          SizedBox.square(
+            dimension: 62,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                CircularProgressIndicator(
+                  value: f.good
+                      ? 1
+                      : f.scanning || f.busy
+                      ? null
+                      : 0,
+                  strokeWidth: 5,
+                  color: color,
+                  backgroundColor: ok ? const Color(0xFFDDF1E5) : const Color(0xFFF6E4D9),
+                ),
+                Center(child: Icon(_icon(say), size: 28, color: color)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Semantics(
+              liveRegion: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (f.scanning)
+                    Txt.bold(
+                      context.t('scan_step', {'n': f.step + 1, 'm': f.steps.length}),
+                      size: 13,
+                      color: const Color(0xFF7A5A48),
                     ),
-                    Center(child: Icon(_icon(say), size: 28, color: color)),
-                  ],
-                ),
+                  Txt(context.t(say), size: 21, w: FontWeight.w700),
+                  if (f.scanning && f.hint.isNotEmpty)
+                    Txt.bold(context.t('h_${f.hint}'), size: 14, color: C.red)
+                  else
+                    Txt.mute(f.good ? '' : context.t(more), size: 14),
+                ],
               ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Semantics(
-                  liveRegion: true,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (cue != null)
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Txt.bold(
-                                context.t('scan_step', {'n': _step, 'm': _steps}),
-                                size: 13,
-                                color: const Color(0xFF7A5A48),
-                              ),
-                            ),
-                            if (widget.video) ...[
-                              const Icon(Icons.fiber_manual_record_rounded, size: 13, color: Color(0xFFD92D20)),
-                              const SizedBox(width: 4),
-                              ExcludeSemantics(child: Txt.bold(clock(now), size: 13, color: const Color(0xFF7A5A48))),
-                            ],
-                          ],
-                        ),
-                      Txt(context.t(say), size: 21, w: FontWeight.w700),
-                      Txt.mute(context.t(more), size: 14),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-/// Shown once before the first recording.
+/// Shown once before the first scan.
 class _TipsSheet extends StatelessWidget {
   const _TipsSheet(this.go, this.close);
   final VoidCallback go, close;
@@ -416,14 +339,23 @@ class _TipsSheet extends StatelessWidget {
   );
 }
 
-/// The page with an oval hole for the camera, and a ring of light around it. The ring fills up as the scan goes on,
-/// reaches out on the side to turn to, and swells for "move closer". Inside, a dot shows where the nose should be.
+/// The page with an oval hole for the camera, and a ring of light around it. A part of the ring fills up with each step
+/// that is done. It reaches out on the side to turn to, and swells for "move closer". Inside, a dot shows where the nose should be.
 /// Drawn in a space of 374 by 436 around the middle, and scaled to fit.
 class RingPainter extends CustomPainter {
-  RingPainter({required this.bar, required this.lean, required this.near, required this.beat, required this.sent})
-    : super(repaint: Listenable.merge([bar, lean, near, beat]));
+  RingPainter({
+    required this.bar,
+    required this.lean,
+    required this.near,
+    required this.beat,
+    required this.sent,
+    this.good = false,
+  }) : super(repaint: Listenable.merge([bar, lean, near, beat]));
   final Animation<double> bar, lean, near, beat;
   final bool sent;
+
+  /// A step was done just now: what is full turns green for a moment.
+  final bool good;
 
   static const _marks = 84, _rx = 134.0, _ry = 180.0;
   static final _hole = Rect.fromCenter(center: Offset.zero, width: 252, height: 344);
@@ -508,16 +440,18 @@ class RingPainter extends CustomPainter {
       ..drawPath(rest, pen(const Color(0xFFEBCFBE), 4.5))
       ..drawPath(
         lit,
-        pen(deep, 4.5)
-          ..shader = LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [deep, bright],
-          ).createShader(const Rect.fromLTRB(-150, -200, 150, 200)),
+        good
+            ? pen(const Color(0xFF1F9B55), 4.5)
+            : (pen(deep, 4.5)
+                ..shader = LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [deep, bright],
+                ).createShader(const Rect.fromLTRB(-150, -200, 150, 200))),
       )
       ..restore();
   }
 
   @override
-  bool shouldRepaint(RingPainter oldDelegate) => oldDelegate.sent != sent;
+  bool shouldRepaint(RingPainter oldDelegate) => oldDelegate.sent != sent || oldDelegate.good != good;
 }

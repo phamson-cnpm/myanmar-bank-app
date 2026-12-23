@@ -1,12 +1,31 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:bank_core/bank_core.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'device.dart';
 import 'parts.dart';
+
+/// The picture as the core takes it. Android gives three planes that lie on their side by [sensor] degrees;
+/// an iPhone gives one plane, upright already.
+CameraFrame _frameOf(CameraImage x, int sensor) {
+  final one = x.format.group == ImageFormatGroup.bgra8888;
+  return CameraFrame(
+    x.width,
+    x.height,
+    [for (final p in x.planes) (p.bytes, p.bytesPerRow, p.bytesPerPixel ?? (one ? 4 : 1))],
+    turn: one ? 0 : sensor,
+    bgra: one,
+  );
+}
+
+/// On its own thread, so that the ring keeps moving.
+Future<Uint8List> _jpeg(CameraFrame f) => Isolate.run(() => jpegOf(f));
 
 /// Opens a camera, closes it when the app is left, and opens it again on return.
 class CameraBox extends StatefulWidget {
@@ -28,6 +47,9 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
   CameraController? _cam;
   String? _err;
   bool _opening = false, _gone = false;
+
+  /// The newest picture out of the running camera.
+  CameraImage? _image;
 
   bool get ready => _cam != null;
 
@@ -65,9 +87,16 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
       final side = widget.front ? CameraLensDirection.front : CameraLensDirection.back;
       final one = all.where((c) => c.lensDirection == side).firstOrNull;
       if (one == null) throw CameraException('none', 'no camera on this side');
-      c = CameraController(one, widget.quality, enableAudio: false);
+      c = CameraController(
+        one,
+        widget.quality,
+        enableAudio: false,
+        imageFormatGroup: Platform.isIOS ? ImageFormatGroup.bgra8888 : ImageFormatGroup.yuv420,
+      );
       await c.initialize();
       if (widget.front) {
+        // The app is upright only, so its pictures of a face are too, however the phone is held.
+        if (Platform.isIOS) await c.lockCaptureOrientation(DeviceOrientation.portraitUp);
         await c.setFlashMode(FlashMode.off).catchError((Object _) {});
       } else {
         await c.setFlashMode(FlashMode.auto).catchError((Object _) {});
@@ -93,8 +122,10 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
   Future<void> _close() async {
     final c = _cam;
     _cam = null;
+    _image = null;
     if (!_gone && mounted) setState(() {});
     try {
+      if (c != null && c.value.isStreamingImages) await c.stopImageStream();
       await c?.dispose();
     } on CameraException {
       return;
@@ -114,22 +145,34 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> record() async {
+  /// A picture out of the running camera, upright and not mirrored, as a JPEG. Unlike [photo] it makes no sound on an
+  /// iPhone and does not hold up the preview, so the face scan can ask for one several times a second.
+  Future<Uint8List?> frame() async {
+    final c = _cam;
+    if (c == null) return null;
     try {
-      if (_cam == null) return false;
-      await _cam!.startVideoRecording();
-      return true;
-    } on Exception {
-      return false;
+      _image = null; // not one from before the last question
+      if (!c.value.isStreamingImages) await c.startImageStream((x) => _image = x);
+      for (var i = 0; i < 40 && _image == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      final x = _image;
+      if (x == null || c != _cam) return null;
+      return await _jpeg(_frameOf(x, c.description.sensorOrientation));
+    } on Object catch (e, s) {
+      if (c == _cam) FlutterError.reportError(FlutterErrorDetails(exception: e, stack: s, library: 'camera'));
+      return null;
     }
   }
 
-  /// The path of the mp4 in the temporary folder of the app.
-  Future<String?> stop() async {
+  /// The scan is over: no more pictures are needed.
+  Future<void> rest() async {
+    final c = _cam;
+    _image = null;
     try {
-      return (await _cam?.stopVideoRecording())?.path;
-    } on Exception {
-      return null;
+      if (c != null && c.value.isStreamingImages) await c.stopImageStream();
+    } on CameraException {
+      return;
     }
   }
 

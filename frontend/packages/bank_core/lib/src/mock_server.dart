@@ -4,7 +4,7 @@ import 'format.dart';
 import 'models.dart' show Found, SendBy;
 import 'net.dart';
 
-/// Plays the backend by the rules of the integration guide of 21 Dec 2026 (23 pages).
+/// Plays the backend by the rules of the integration guide of 23 Dec 2026 (27 pages).
 /// Used by the tests, and by the demo mode of the app.
 class MockServer implements Transport {
   MockServer({
@@ -56,7 +56,19 @@ class MockServer implements Transport {
   void advance(Duration d) => _skew += d;
   final docProblems = <String>[];
   final faceProblems = <String>[];
-  final videoErrors = <String>[];
+
+  /// Answers to give before a step of the face scan is done, such as `wrong_way`.
+  final stepHints = <String>[];
+
+  /// Errors to answer with first, such as `bad_step`.
+  final stepErrors = <String>[];
+
+  /// How often a step is asked about until it is done, as a person needs a moment to turn.
+  int stepAsks = 1;
+
+  /// The text to agree to before the check. With another version everybody has to agree again.
+  String termsVersion = '2026-12-23';
+  bool termsNeeded = true;
 
   /// `before`: the request never arrives. `after`: it is handled, but the answer is lost.
   /// `gateway`: handled as well, but a proxy answers 502.
@@ -169,6 +181,7 @@ class MockServer implements Transport {
         _dropTokens(u);
         return _tokens(u);
     }
+    if (r.path == '/v1/face/step') return _step(r);
     if (p.isNotEmpty && p[0] == 'v1') return _kyc(r, p);
 
     final tk = _access[r.token];
@@ -231,9 +244,24 @@ class MockServer implements Transport {
         u.phone = ph;
         _users[ph] = u;
         return null;
+      case 'GET /me/consents/ekyc':
+        return _terms(u, r.query?['lang']);
+      case 'POST /me/consents':
+        if (j['type'] != 'ekyc' || !_termTexts.containsKey(j['lang']))
+          _fail(422, 'invalid_request');
+        if (j['version'] != termsVersion) _fail(409, 'consent_outdated');
+        final at = u.agreed[termsVersion] ??= now;
+        return {
+          'type': 'ekyc',
+          'version': termsVersion,
+          'lang': j['lang'],
+          'accepted_at': _iso(at),
+        };
       case 'POST /me/kyc':
         if (const ['approved', 'needs_review'].contains(_status(u)))
           _fail(409, 'kyc_not_needed');
+        if (termsNeeded && u.agreed[termsVersion] == null)
+          _fail(409, 'consent_required');
         final s = _Session(
           _id('ses'),
           _id('tok'),
@@ -429,6 +457,45 @@ class MockServer implements Transport {
     };
   }
 
+  /// `POST /v1/face/step`: only a guide. It needs no token, costs no try and keeps the challenge.
+  Json _step(ApiRequest r) {
+    final c = _challenges[r.fields?['challenge_id']];
+    if (c == null || !c.until.isAfter(now)) _fail(409, 'challenge_invalid');
+    c.calls.removeWhere((t) => now.difference(t).inSeconds >= 60);
+    if (c.calls.length >= 200)
+      _fail(429, 'rate_limited', {
+        'retry_after': 60 - now.difference(c.calls.first).inSeconds,
+      });
+    c.calls.add(now);
+    final n = int.tryParse('${r.fields?['step']}');
+    if (n == null || n < 0 || n >= c.frames || n > c.passed)
+      _fail(422, 'bad_step');
+    final f = (r.files ?? const []).where((f) => f.field == 'frame').toList();
+    if (f.length != 1 || f.first.bytes.isEmpty) _fail(422, 'invalid_image');
+    if (stepErrors.isNotEmpty) {
+      final e = stepErrors.removeAt(0);
+      if (e == 'bad_step') c.passed = 0;
+      _fail(
+        switch (e) {
+          'rate_limited' => 429,
+          'engine_unavailable' => 503,
+          'challenge_invalid' => 409,
+          _ => 422,
+        },
+        e,
+        e == 'rate_limited' ? {'retry_after': 1} : const {},
+      );
+    }
+    if (n < c.passed) return {'done': true, 'hint': null};
+    if (stepHints.isNotEmpty)
+      return {'done': false, 'hint': stepHints.removeAt(0)};
+    if (++c.asked < stepAsks) return {'done': false, 'hint': 'not_yet'};
+    c
+      ..passed = n + 1
+      ..asked = 0;
+    return {'done': true, 'hint': null};
+  }
+
   _Challenge _take(String use, Object? id) {
     final c = _challenges[id];
     if (c == null || c.use != use || !c.until.isAfter(now))
@@ -467,6 +534,48 @@ class MockServer implements Transport {
   }
 
   // eKYC ---------------------------------------------------------------------
+
+  /// Sample texts. The real ones are written by the bank and come from its server.
+  static const _termTexts = {
+    'en': (
+      'Consent to check who you are',
+      'To open your account, the bank must check who you are. If you agree, the bank will:\n'
+          '- keep the photos of both sides of your NRC card\n'
+          '- keep the photos of your face from the scan\n'
+          '- compare your face with the photo on the card\n'
+          '- compare your face with other customers, to stop fraud\n'
+          '\n'
+          'This is a sample text for the demo.',
+    ),
+    'my': (
+      'သင့်ကို စစ်ဆေးရန် သဘောတူညီချက်',
+      'အကောင့်ဖွင့်ရန် ဘဏ်သည် သင်မည်သူဖြစ်ကြောင်း စစ်ဆေးရပါမည်။ သင်သဘောတူပါက ဘဏ်သည်\n'
+          '- မှတ်ပုံတင်ကတ် နှစ်ဖက် ဓာတ်ပုံကို သိမ်းဆည်းပါမည်\n'
+          '- စစ်ဆေးစဉ် ရိုက်ထားသော မျက်နှာဓာတ်ပုံကို သိမ်းဆည်းပါမည်\n'
+          '- သင့်မျက်နှာကို ကတ်ပေါ်ရှိ ဓာတ်ပုံနှင့် နှိုင်းယှဉ်ပါမည်\n'
+          '- လိမ်လည်မှု ကာကွယ်ရန် သင့်မျက်နှာကို အခြားဖောက်သည်များနှင့် နှိုင်းယှဉ်ပါမည်\n'
+          '\n'
+          'ဤစာသည် နမူနာသာ ဖြစ်ပါသည်။',
+    ),
+    'vi': (
+      'Đồng ý xác minh danh tính',
+      'Để mở tài khoản, ngân hàng cần xác minh bạn là ai.',
+    ),
+  };
+
+  Json _terms(_User u, String? lang) {
+    final l = _termTexts.containsKey(lang) ? lang! : 'my', t = _termTexts[l]!;
+    final at = u.agreed[termsVersion];
+    return {
+      'type': 'ekyc',
+      'version': termsVersion,
+      'lang': l,
+      'title': t.$1,
+      'text': t.$2,
+      'required': termsNeeded,
+      'accepted_at': at == null ? null : _iso(at),
+    };
+  }
 
   String _status(_User u) {
     final s = u.session;
@@ -566,21 +675,10 @@ class MockServer implements Transport {
       case 'face/challenge':
         if (!s.front) _fail(409, 'document_missing');
         return _challenge('kyc ${s.id}');
-      case 'face' || 'face/video':
+      case 'face':
         if (!s.front) _fail(409, 'document_missing');
         final c = _take('kyc ${s.id}', r.fields?['challenge_id']);
-        if (what == 'face/video' && videoErrors.isNotEmpty) {
-          final e = videoErrors.removeAt(
-            0,
-          ); // a refused file does not use up the challenge
-          _fail(
-            e == 'video_too_large' ? 413 : 422,
-            e,
-            e == 'video_too_long' ? {'max_seconds': 30} : const {},
-          );
-        }
-        if (what == 'face' && r.files?.length != c.frames)
-          _fail(422, 'bad_frame_count');
+        if (r.files?.length != c.frames) _fail(422, 'bad_frame_count');
         _challenges.remove(c.id);
         final bad = faceProblems.isEmpty ? 'ok' : faceProblems.removeAt(0);
         if (bad == 'not_verified') s.left--;
@@ -783,6 +881,9 @@ class _User {
   DateTime? pinLock, faceLock;
   _Session? session;
   Map<String, String> card = {};
+
+  /// When each version of the text was agreed to.
+  final agreed = <String, DateTime>{};
   final accounts = <_Acc>[];
   final people = <Json>[];
 }
@@ -814,6 +915,10 @@ class _Challenge {
   final String id, use;
   final DateTime until;
   final int frames;
+
+  /// How many steps are done, and how often the next one was asked about.
+  int passed = 0, asked = 0;
+  final calls = <DateTime>[];
 }
 
 class _Session {

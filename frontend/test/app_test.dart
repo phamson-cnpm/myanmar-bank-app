@@ -1,5 +1,7 @@
 // flutter test
 // Draws the main screens at three phone sizes and in both languages, over the made-up server.
+import 'dart:typed_data';
+
 import 'package:bank_core/bank_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,6 +64,22 @@ void main() {
           await look(a, Screen.newPin);
           await a.setPin(demoPin);
           await look(a, Screen.consent);
+          expect(find.text(a.terms!.title), findsOneWidget);
+          await tester.tap(find.byType(CheckboxListTile));
+          await look(a, Screen.consent);
+          await a.beginKyc(agreed: true);
+          for (final s in const [Screen.cardFront, Screen.cardBack]) {
+            await look(a, s);
+            await a.sendCard(Uint8List(1));
+          }
+          await look(a, Screen.review);
+          await a.confirmFields({});
+          await look(a, Screen.face);
+          await a.scan(() async {
+            await look(a, Screen.face);
+            return Uint8List(1);
+          });
+          await look(a, Screen.ready);
 
           final server = MockServer(), b = await open(server);
           await seedDemo(b, server);

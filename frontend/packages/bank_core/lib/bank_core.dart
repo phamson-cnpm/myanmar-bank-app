@@ -2,6 +2,7 @@ export 'src/api.dart';
 export 'src/demo.dart';
 export 'src/flow.dart';
 export 'src/format.dart';
+export 'src/jpeg.dart';
 export 'src/mock_server.dart';
 export 'src/models.dart';
 export 'src/net.dart';
