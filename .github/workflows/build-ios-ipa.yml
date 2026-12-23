@@ -13,10 +13,19 @@ on:
         required: false
         default: ""
         type: string
+      runner:
+        description: "Máy Mac build (macos-15-intel thường ít tắc hàng chờ hơn arm64)"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
 
 jobs:
   build-ipa:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     defaults:
       run:
         working-directory: frontend
