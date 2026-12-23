@@ -61,7 +61,7 @@ APK cài được ngay. IPA **chưa ký nên chưa cài được lên iPhone**, 
 
 ```
 cd packages/bank_core
-dart run test/run_tests.dart     # 100 bài về luồng và logic, gồm 40.000 thao tác bấm ngẫu nhiên
+dart run test/run_tests.dart     # 101 bài về luồng và logic, gồm 40.000 thao tác bấm ngẫu nhiên
 dart run test/http_tests.dart    # cả luồng qua HTTP thật tới một server chạy tại chỗ
 cd ../..
 flutter test                     # vẽ các màn chính ở 3 cỡ máy, 2 ngôn ngữ
@@ -100,6 +100,8 @@ Chạy nhiều hơn: `SEEDS=3000 dart run test/run_tests.dart` (1,5 triệu thao
 
 eKYC không còn quay mp4. Trong video, quay nhầm bên một lần là bị `not_verified` và mất lượt; gửi ảnh thì chỉ tính những ảnh đã đúng. SDK `ekyc_sdk` cũng quét bằng ảnh.
 
+Chuyển tiền từ 500.000 MMK dùng màn riêng: khung bầu dục, vào là tự quét, không có nút. App làm đúng danh sách `actions` server gửi. Bản demo gửi danh sách rỗng nên khách chỉ nhìn vào camera. Backend hiện gửi 3 động tác, nên với server thật khách vẫn phải quay mặt cho tới khi backend đổi.
+
 Chỉnh nhịp hỏi: `stepPause` trong `lib/main.dart`. Thời gian chờ gợi ý và giới hạn 100 giây: `hintAfter`, `scanFor` trong `flow.dart`.
 
 ## Luồng vào app
@@ -125,7 +127,8 @@ Mở lại app: màn đăng nhập có họ tên, số điện thoại che bớt
 - **Chuyển sang ngân hàng khác:** API chưa có trường ngân hàng, nên bản thật chỉ có Demo Bank. Danh sách ngân hàng trong bản demo nằm ở `demoBanks`.
 - **Khung chat từng người** ghép giao dịch theo tên, vì API không trả số tài khoản của bên kia. Hai người đã lưu trùng tên thì app hiện một dòng báo.
 - **Mẫu chuyển tiền** lưu trong Keychain/Keystore của máy, tối đa 50 mẫu. Gỡ app, đổi máy hoặc đăng nhập số khác thì mất mẫu.
-- **Vòng sáng và chấm dẫn hướng** chỉ phía cần quay, không bám theo mặt thật. Sang bước sau là do server trả lời.
+- **Quét mặt khi chuyển tiền:** nhờ backend cho `POST /transfers/{id}/face-challenge` trả `actions: []`, `frames_required: 1` (chỉ nhìn thẳng), kèm kiểm tra chống ảnh chụp ở phía server. Nếu chưa có kiểm tra đó thì trả `actions: ["move_closer"]`. App không phải sửa.
+- **Vòng sáng** chỉ phía cần quay, không bám theo mặt thật. Sang bước sau là do server trả lời.
 - **Xóa tài khoản:** backend đã có API (`/me/deletion-request`), app chưa có màn này. Hiện app chỉ báo đúng lỗi khi tài khoản đang chờ xóa.
 
 ## Phải thử trên máy thật trước khi giao

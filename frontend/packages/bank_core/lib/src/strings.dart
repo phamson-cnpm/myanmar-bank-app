@@ -577,11 +577,13 @@ const _t = <String, (String, String)>{
   ),
   'photo_again': ('Choose another photo', 'အခြားဓာတ်ပုံ ရွေးမည်'),
   // Face scan
-  'nose_dot': ('Put your nose on the dot', 'နှာခေါင်းကို အစက်ပေါ် ထားပါ'),
-  'follow_dot': (
-    'Follow the dot with your nose',
-    'အစက်နောက်သို့ နှာခေါင်းဖြင့် လိုက်ပါ',
+  'stay_oval': (
+    'Keep your face inside the oval',
+    'မျက်နှာကို ဘောင်အတွင်း ထားပါ',
   ),
+  // The scan of a large transfer: mostly only one step
+  'pay_look': ('Look at the camera', 'ကင်မရာကို ကြည့်ပါ'),
+  'turn_slow': ('Turn your head slowly', 'ခေါင်းကို ဖြည်းဖြည်း လှည့်ပါ'),
   'fill_oval': ('Until your face fills the oval', 'မျက်နှာ ဘောင်ပြည့်သည်အထိ'),
   'scan_step': ('Step {n} of {m}', 'အဆင့် {n} / {m}'),
   'one_moment': ('One moment, please', 'ခဏစောင့်ပါ'),

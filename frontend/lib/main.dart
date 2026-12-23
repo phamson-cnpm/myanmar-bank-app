@@ -17,7 +17,10 @@ Future<void> main() async {
   await sweepScans();
 
   final mock = _demo
-      ? (MockServer(delay: const Duration(milliseconds: 350), autoApprove: const Duration(seconds: 3))..stepAsks = 5)
+      ? (MockServer(delay: const Duration(milliseconds: 350), autoApprove: const Duration(seconds: 3))
+          ..stepAsks = 5
+          // Only a look at the camera for a large transfer, as banks do it. The backend still asks for three moves there.
+          ..payMoves = const [])
       : null;
   late final AppFlow flow;
   flow = AppFlow(

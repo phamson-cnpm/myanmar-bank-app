@@ -25,7 +25,7 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
   static const _glide = Duration(milliseconds: 650);
   final _cam = GlobalKey<CameraBoxState>();
 
-  /// How many steps are done, how far the dot leans (-1 left, 1 right), how much the ring swells for "move closer",
+  /// How many steps are done, how far the ring leans (-1 left, 1 right), how much the ring swells for "move closer",
   /// and the breath of the ring.
   late final _bar = AnimationController(vsync: this, animationBehavior: AnimationBehavior.preserve);
   late final _lean = AnimationController(vsync: this, lowerBound: -1, value: 0, duration: _glide);
@@ -33,6 +33,9 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
   late final _beat = AnimationController(vsync: this, duration: const Duration(milliseconds: 4900));
 
   late final AppFlow _flow;
+
+  /// A large transfer: a plain oval frame, one look at the camera, and it starts by itself.
+  late final bool _pay;
   late bool _tips = widget.kyc;
   bool _opening = false, _on = false, _good = false;
   int _step = -1;
@@ -41,6 +44,12 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _flow = context.act..addListener(_follow);
+    _pay = !widget.kyc && _flow.purpose == Purpose.transfer;
+    if (_pay && _flow.msg == null && _flow.faceLock == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_start());
+      });
+    }
   }
 
   @override
@@ -63,7 +72,7 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
     super.dispose();
   }
 
-  /// Moves the ring and the dot along with the scan.
+  /// Moves the ring along with the scan.
   void _follow() {
     final f = _flow, on = f.scanning, step = on ? f.step : -1, good = on && f.good;
     if (on == _on && step == _step && good == _good) return;
@@ -119,43 +128,91 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
     _ => Icons.face_rounded,
   };
 
+  Widget _camera(CustomPainter painter) => CameraBox(
+    key: _cam,
+    front: true,
+    quality: ResolutionPreset.high,
+    onLost: _flow.stopScan,
+    over: IgnorePointer(child: CustomPaint(painter: painter)),
+  );
+
+  /// While the server judges, there is no way back.
+  static Widget? _head(AppFlow f, String title) =>
+      f.busy ? SizedBox(height: 52, child: Center(child: Txt.bold(title, size: 17, lines: 1))) : null;
+
+  Widget _forTransfer(BuildContext context, AppFlow f) {
+    final sent = f.busy && f.judging, idle = !f.scanning && !f.busy && !_opening, ok = sent || f.good;
+    final what = f.scanning ? f.steps[f.step] : 'straight', title = context.t('face_pay_t'), to = f.transfer;
+    final say = sent
+        ? 'checking_face'
+        : f.good
+        ? 'step_ok'
+        : what == 'straight'
+        ? 'pay_look'
+        : what;
+    final more = sent
+        ? 'one_moment'
+        : what.startsWith('turn')
+        ? 'turn_slow'
+        : 'stay_oval';
+    return Frame(
+      scroll: false,
+      title: title,
+      head: _head(f, title),
+      body: Column(
+        children: [
+          Expanded(
+            child: _camera(OvalPainter(bar: _bar, lean: _lean, near: _near, beat: _beat, on: !idle, ok: ok)),
+          ),
+          Container(
+            constraints: const BoxConstraints(minHeight: 112),
+            padding: const EdgeInsets.fromLTRB(24, 14, 24, 8),
+            child: Semantics(
+              liveRegion: true,
+              child: Column(
+                children: [
+                  if (f.scanning && f.steps.length > 1)
+                    Txt.bold(
+                      context.t('scan_step', {'n': f.step + 1, 'm': f.steps.length}),
+                      size: 13,
+                      color: const Color(0xFF7A5A48),
+                    ),
+                  Txt(context.t(say), size: 24, w: FontWeight.w700, align: TextAlign.center),
+                  const SizedBox(height: 4),
+                  if (f.scanning && f.hint.isNotEmpty)
+                    Txt.bold(context.t('h_${f.hint}'), size: 15, color: C.red, align: TextAlign.center)
+                  else
+                    Txt.mute(f.good ? '' : context.t(more), size: 15, align: TextAlign.center),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+      foot: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (idle) const MsgBox(),
+          if (to != null) _paying(context, to),
+          if (idle) ...[const SizedBox(height: 10), _button(context, f)],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final f = context.f, sent = f.busy && f.judging, idle = !f.scanning && !f.busy && !_opening;
+    if (_pay) return _forTransfer(context, f);
     final title = context.t(widget.kyc ? 'face_t' : 'face_pay_t');
-    final to = !widget.kyc && f.purpose == Purpose.transfer ? f.transfer : null;
     return Stack(
       children: [
         Positioned.fill(
           child: Frame(
             scroll: false,
             title: title,
-            head: f.busy ? SizedBox(height: 52, child: Center(child: Txt.bold(title, size: 17, lines: 1))) : null,
-            body: Column(
-              children: [
-                if (to != null) _paying(context, to),
-                Expanded(
-                  child: CameraBox(
-                    key: _cam,
-                    front: true,
-                    quality: ResolutionPreset.high,
-                    onLost: _flow.stopScan,
-                    over: IgnorePointer(
-                      child: CustomPaint(
-                        painter: RingPainter(
-                          bar: _bar,
-                          lean: _lean,
-                          near: _near,
-                          beat: _beat,
-                          sent: sent,
-                          good: f.good,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            head: _head(f, title),
+            body: _camera(RingPainter(bar: _bar, lean: _lean, near: _near, beat: _beat, sent: sent, good: f.good)),
             foot: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -186,24 +243,21 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
   }
 
   /// Who the money goes to stays in view while the face is checked.
-  static Widget _paying(BuildContext context, Transfer t) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
-    child: Box(
-      pad: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      child: Row(
-        children: [
-          Avatar(t.toName, size: 38),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [Txt.mute(context.t('sending_to'), size: 12.5), Txt.bold(t.toName, lines: 1)],
-            ),
+  static Widget _paying(BuildContext context, Transfer t) => Box(
+    pad: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+    child: Row(
+      children: [
+        Avatar(t.toName, size: 38),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [Txt.mute(context.t('sending_to'), size: 12.5), Txt.bold(t.toName, lines: 1)],
           ),
-          const SizedBox(width: 10),
-          Txt('${money(t.amount)} ${context.t('mmk')}', size: 16, w: FontWeight.w700, color: C.orange),
-        ],
-      ),
+        ),
+        const SizedBox(width: 10),
+        Txt('${money(t.amount)} ${context.t('mmk')}', size: 16, w: FontWeight.w700, color: C.orange),
+      ],
     ),
   );
 
@@ -223,8 +277,8 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
         : switch (what) {
             '' => 'hold_still',
             'move_closer' => 'fill_oval',
-            'turn_left' || 'turn_right' => 'follow_dot',
-            _ => 'nose_dot',
+            'turn_left' || 'turn_right' => 'turn_slow',
+            _ => 'stay_oval',
           };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
@@ -339,8 +393,67 @@ class _TipsSheet extends StatelessWidget {
   );
 }
 
+/// The page with a slightly oval hole for the camera, for a large transfer. An arc runs around it while the server looks, and the whole ring is green
+/// once it has seen enough. When the server asks for more than looking straight, the ring fills up step by step, gets
+/// thicker on the side to turn to, and grows for "move closer".
+/// Drawn in a space of 346 by 400 around the middle, and scaled to fit.
+class OvalPainter extends CustomPainter {
+  OvalPainter({
+    required this.bar,
+    required this.lean,
+    required this.near,
+    required this.beat,
+    required this.on,
+    required this.ok,
+  }) : super(repaint: Listenable.merge([bar, lean, near, beat]));
+  final Animation<double> bar, lean, near, beat;
+
+  /// The server is looking; it has seen enough.
+  final bool on, ok;
+
+  static final _hole = Rect.fromCenter(center: Offset.zero, width: 268, height: 334);
+  static final _ring = _hole.inflate(12);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fit = math.min(size.width / 346, size.height / 400), side = lean.value;
+    Paint pen(Color c, [double w = 8]) => Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = w
+      ..color = c;
+
+    canvas
+      ..save()
+      ..clipRect(Offset.zero & size)
+      ..translate(size.width / 2, size.height / 2)
+      ..scale(fit * (1 + near.value * .07))
+      ..drawPath(
+        Path()
+          ..fillType = PathFillType.evenOdd
+          ..addRect(const Rect.fromLTRB(-3000, -3000, 3000, 3000))
+          ..addOval(_hole),
+        Paint()..color = C.bg,
+      )
+      ..drawOval(_ring, pen(ok ? const Color(0xFF1F9B55) : const Color(0xFFF3DFD2)));
+    if (on && !ok) {
+      const top = -math.pi / 2;
+      canvas.drawArc(_ring, top + 3 * 2 * math.pi * beat.value, 1.7, false, pen(C.vivid));
+      if (bar.value > 0) canvas.drawArc(_ring, top, 2 * math.pi * bar.value, false, pen(C.orange));
+      if (side.abs() > .1) {
+        final half = .6 * side.abs();
+        canvas.drawArc(_ring, (side > 0 ? 0 : math.pi) - half, 2 * half, false, pen(C.orange, 14));
+      }
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(OvalPainter oldDelegate) => oldDelegate.on != on || oldDelegate.ok != ok;
+}
+
 /// The page with an oval hole for the camera, and a ring of light around it. A part of the ring fills up with each step
-/// that is done. It reaches out on the side to turn to, and swells for "move closer". Inside, a dot shows where the nose should be.
+/// that is done. It reaches out on the side to turn to, and swells for "move closer".
 /// Drawn in a space of 374 by 436 around the middle, and scaled to fit.
 class RingPainter extends CustomPainter {
   RingPainter({
@@ -404,25 +517,6 @@ class RingPainter extends CustomPainter {
       )
       ..restore();
 
-    // The dot to follow, on a line that bends to the side.
-    if (!sent) {
-      final bend = 126 * math.sin(side * .5), at = Offset(bend * .675, 22);
-      canvas
-        ..save()
-        ..clipPath(Path()..addOval(_hole))
-        ..drawPath(
-          Path()
-            ..moveTo(0, -148)
-            ..quadraticBezierTo(bend * 1.35, 22, 0, 192)
-            ..moveTo(-113, 22)
-            ..lineTo(113, 22),
-          pen(const Color(0xB3FFFFFF), 2),
-        )
-        ..drawCircle(at, 17, Paint()..color = const Color(0x47FFFFFF))
-        ..drawCircle(at, 17, pen(C.white, 2))
-        ..drawCircle(at, 6, Paint()..color = C.white)
-        ..restore();
-    }
     canvas.drawOval(_hole.inflate(4), pen(C.white, 8));
 
     final rest = Path(), lit = Path(), full = sent ? 1.0 : bar.value;

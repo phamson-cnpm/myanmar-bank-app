@@ -32,7 +32,7 @@ class Tap implements Transport {
   @override
   Future<ApiResponse> send(ApiRequest r) {
     during?.call(r);
-    if (r.path.contains('face') || r.path.contains('consent')) sent.add(r);
+    if (r.path.contains(RegExp('face|consent|confirm'))) sent.add(r);
     if (sent.length > 2000) sent.clear();
     return to.send(r);
   }
@@ -95,7 +95,9 @@ class World {
   /// The photos sent at the end of the last scan, by their first byte.
   List<int> get photosSent => [
     for (final p
-        in tap.sent.lastWhere((r) => r.files?.first.field == 'frames').files!)
+        in tap.sent
+            .lastWhere((r) => r.files?.firstOrNull?.field == 'frames')
+            .files!)
       p.bytes.first,
   ];
   List<String> get asked => [
@@ -1297,6 +1299,26 @@ Future<void> main() async {
     await w.f.scan(grab);
     eq(w.f.screen, Screen.done);
     eq(w.balance, 2500000);
+  });
+  test('Chuyen tien: quet theo dung danh sach dong tac server gui', (w) async {
+    await w.verified();
+    for (final (moves, asked) in [
+      (<String>[], ['0']),
+      (['move_closer'], ['0', '1']),
+      (null, ['0', '1', '2', '3']),
+    ]) {
+      w.server.payMoves = moves;
+      await w.toConfirm(500000);
+      w.f.askPin();
+      await w.f.enterPin(pin);
+      eq(w.f.screen, Screen.facePhoto);
+      w.tap.sent.clear();
+      await w.f.scan(grab);
+      eq(w.asked, asked);
+      eq(w.photosSent.length, asked.length);
+      eq(w.f.screen, Screen.done);
+    }
+    eq(w.balance, 1500000);
   });
   test('Quet mat truot roi dat: tien tru mot lan', (w) async {
     await w.verified();

@@ -66,6 +66,10 @@ class MockServer implements Transport {
   /// How often a step is asked about until it is done, as a person needs a moment to turn.
   int stepAsks = 1;
 
+  /// What to do in the face scan of a large transfer. Null: three random moves, as in the guide. Banks ask for less
+  /// here than when an account is opened: empty is only looking at the camera.
+  List<String>? payMoves;
+
   /// The text to agree to before the check. With another version everybody has to agree again.
   String termsVersion = '2026-12-23';
   bool termsNeeded = true;
@@ -325,7 +329,7 @@ class MockServer implements Transport {
       if (p[2] == 'face-challenge') {
         if (!t.face) _fail(409, 'face_not_needed');
         _faceLock(u);
-        return _challenge('transfer ${t.id}');
+        return _challenge('transfer ${t.id}', payMoves);
       }
       if (p[2] == 'confirm') return _confirm(u, t, r);
     }
@@ -439,9 +443,10 @@ class MockServer implements Transport {
 
   // Face scans ---------------------------------------------------------------
 
-  Json _challenge(String use) {
+  Json _challenge(String use, [List<String>? moves]) {
     _challenges.removeWhere((_, c) => c.use == use);
-    final acts = ['turn_right', 'turn_left', 'move_closer']..shuffle(_rnd);
+    final acts =
+        moves ?? (['turn_right', 'turn_left', 'move_closer']..shuffle(_rnd));
     final c = _Challenge(
       _id('chl'),
       use,
