@@ -144,15 +144,26 @@ class CardScreen extends StatefulWidget {
 
 class _CardScreenState extends State<CardScreen> {
   final _cam = GlobalKey<CameraBoxState>();
-  bool _shooting = false, _front = true;
+  bool _shooting = false, _taken = false, _front = true;
 
+  /// Takes one photo, holds it on the screen while the server reads it, and goes back to the running camera for the
+  /// other side or for another try.
   Future<void> _shoot() async {
     if (_shooting || context.act.busy) return;
     setState(() => _shooting = true);
     unawaited(HapticFeedback.mediumImpact());
     final flow = context.act, b = await _cam.currentState?.photo();
-    if (b != null) await flow.sendCard(b);
-    if (mounted) setState(() => _shooting = false);
+    if (b != null) {
+      if (mounted) setState(() => _taken = true);
+      await flow.sendCard(b);
+      // Read well: this screen slides away with the photo still on it.
+      if (flow.screen != Screen.cardFront && flow.screen != Screen.cardBack) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    }
+    if (!mounted) return;
+    _cam.currentState?.live();
+    setState(() => _shooting = _taken = false);
   }
 
   @override
@@ -184,7 +195,19 @@ class _CardScreenState extends State<CardScreen> {
                 borderRadius: BorderRadius.circular(12),
                 child: AspectRatio(
                   aspectRatio: 1.45,
-                  child: CameraBox(key: _cam, front: false, quality: ResolutionPreset.ultraHigh),
+                  child: CameraBox(
+                    key: _cam,
+                    front: false,
+                    quality: ResolutionPreset.ultraHigh,
+                    // Goes dark for the moment of the photo, like a shutter.
+                    over: IgnorePointer(
+                      child: AnimatedOpacity(
+                        opacity: _shooting && !_taken ? .45 : 0,
+                        duration: const Duration(milliseconds: 90),
+                        child: const ColoredBox(color: Color(0xFF000000)),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -197,7 +220,7 @@ class _CardScreenState extends State<CardScreen> {
                         children: [
                           const SizedBox(width: 150, child: LinearProgressIndicator(color: Color(0xFFFF8A3D))),
                           const SizedBox(height: 10),
-                          Txt.bold(context.t('reading'), color: C.white),
+                          Txt.bold(context.t(_shooting && !_taken ? 'hold_still' : 'reading'), color: C.white),
                         ],
                       )
                     : const SingleChildScrollView(child: MsgBox(dark: true)),

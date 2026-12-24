@@ -51,6 +51,9 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
   /// The newest picture out of the running camera.
   CameraImage? _image;
 
+  /// The photo taken last. It covers the running camera until [live].
+  Uint8List? _shot;
+
   bool get ready => _cam != null;
 
   @override
@@ -94,9 +97,10 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
         imageFormatGroup: Platform.isIOS ? ImageFormatGroup.bgra8888 : ImageFormatGroup.yuv420,
       );
       await c.initialize();
+      // The app is upright only, so its pictures are too. An iPhone would turn both the preview and the photo as soon as
+      // the phone is tilted, which happens easily above a card on a table.
+      if (Platform.isIOS) await c.lockCaptureOrientation(DeviceOrientation.portraitUp);
       if (widget.front) {
-        // The app is upright only, so its pictures of a face are too, however the phone is held.
-        if (Platform.isIOS) await c.lockCaptureOrientation(DeviceOrientation.portraitUp);
         await c.setFlashMode(FlashMode.off).catchError((Object _) {});
       } else {
         await c.setFlashMode(FlashMode.auto).catchError((Object _) {});
@@ -132,17 +136,24 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
     }
   }
 
-  /// A JPEG straight from the camera. The file on the phone is deleted at once.
+  /// A JPEG straight from the camera. The file on the phone is deleted at once. The picture on the screen stands still
+  /// from here on, and it is this photo, not just the last one of the preview: people see what is being sent.
   Future<Uint8List?> photo() async {
     try {
       final x = await _cam?.takePicture();
       if (x == null) return null;
       final b = await File(x.path).readAsBytes();
       await deleteQuietly(x.path);
+      if (mounted) setState(() => _shot = b);
       return b;
     } on Exception {
       return null;
     }
+  }
+
+  /// Back to the running camera, for the next photo.
+  void live() {
+    if (mounted && _shot != null) setState(() => _shot = null);
   }
 
   /// A picture out of the running camera, upright and not mirrored, as a JPEG. Unlike [photo] it makes no sound on an
@@ -208,6 +219,13 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
     );
   }
 
-  Widget _under(Widget view) =>
-      widget.over == null ? view : Stack(fit: StackFit.expand, children: [view, widget.over!]);
+  Widget _under(Widget view) => Stack(
+    fit: StackFit.expand,
+    children: [
+      view,
+      // Cut to the frame in the same way as the preview, so nothing jumps. Until it is decoded, the preview shows.
+      if (_shot != null) Image.memory(_shot!, fit: BoxFit.cover, cacheWidth: 1080, gaplessPlayback: true),
+      ?widget.over,
+    ],
+  );
 }

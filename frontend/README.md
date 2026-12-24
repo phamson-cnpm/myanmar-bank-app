@@ -91,6 +91,10 @@ Chạy nhiều hơn: `SEEDS=3000 dart run test/run_tests.dart` (1,5 triệu thao
 
 Ảnh khuôn mặt chỉ nằm trong bộ nhớ, không ghi ra file. Ảnh thẻ là file tạm và bị xóa ngay sau khi đọc. App không lưu PIN.
 
+## Chụp thẻ
+
+Bấm nút là chụp một ảnh gốc của camera. Hình trên màn đứng yên ở đúng ảnh đó trong lúc gửi `POST /v1/sessions/{id}/documents` và chờ server đọc. Server nhận thì sang bước sau. Server từ chối thì hiện lý do và camera chạy lại để chụp tiếp. Hướng hình khóa dọc như app, nên nghiêng máy thì ảnh không xoay theo.
+
 ## Quét mặt
 
 1. App lấy động tác từ server, rồi cứ khoảng 0,35 giây gửi một khung hình lên `POST /v1/face/step`.
