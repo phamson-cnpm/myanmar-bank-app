@@ -60,6 +60,12 @@ class MockServer implements Transport {
   /// Answers to give before a step of the face scan is done, such as `wrong_way`.
   final stepHints = <String>[];
 
+  /// What `/v1/face/step` finds wrong when it is asked again about a step that it has already seen done.
+  final stepSlips = <String>[];
+
+  /// Whether it refuses to look again at a step that it has already seen done. The guide does not say.
+  bool stepOnce = false;
+
   /// Errors to answer with first, such as `bad_step`.
   final stepErrors = <String>[];
 
@@ -491,7 +497,11 @@ class MockServer implements Transport {
         e == 'rate_limited' ? {'retry_after': 1} : const {},
       );
     }
-    if (n < c.passed) return {'done': true, 'hint': null};
+    if (n < c.passed) {
+      if (stepOnce) _fail(422, 'bad_step');
+      if (stepSlips.isEmpty) return {'done': true, 'hint': null};
+      return {'done': false, 'hint': stepSlips.removeAt(0)};
+    }
     if (stepHints.isNotEmpty)
       return {'done': false, 'hint': stepHints.removeAt(0)};
     if (++c.asked < stepAsks) return {'done': false, 'hint': 'not_yet'};

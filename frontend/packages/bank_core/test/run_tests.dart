@@ -639,6 +639,91 @@ Future<void> main() async {
     ]);
     eq(w.f.screen, Screen.ready);
   });
+  // The person holds still 0.8 s after the server has seen the step; a photo is taken every 0.4 s.
+  Future<Uint8List?> Function() paced(World w, List<String> seen) {
+    w.f.pace = const ScanPace(
+      read: Duration.zero,
+      ask: Duration.zero,
+      hold: Duration(milliseconds: 800),
+      good: Duration.zero,
+    );
+    var i = 0;
+    return () async {
+      w.after(const Duration(milliseconds: 400));
+      seen.add('${w.f.step}${w.f.holding ? 'h' : ''}${w.f.hint}');
+      return Uint8List.fromList([++i]);
+    };
+  }
+
+  test('Giu yen: dat roi con cho 0,8 giay, gui tam anh moi nhat', (w) async {
+    await w.toFace();
+    w.server.stepAsks = 2;
+    final seen = <String>[];
+    await w.f.scan(paced(w, seen));
+    eq(seen, [
+      for (var s = 0; s < 4; s++) ...['$s', '$s', '${s}h', '${s}h'],
+    ]);
+    eq(w.photosSent, [4, 8, 12, 16], 'anh luc da giu yen, khong phai luc quay');
+    eq(w.f.screen, Screen.ready);
+    yes(!w.f.holding);
+  });
+  test('Giu yen: roi tu the qua som thi lam lai, qua 2 lan thi cho qua', (
+    w,
+  ) async {
+    await w.toFace();
+    w.server.stepSlips.add('wrong_way');
+    var seen = <String>[];
+    await w.f.scan(paced(w, seen));
+    eq(seen.take(6).toList(), ['0', '0h', '0', '0h', '0h', '1']);
+    eq(w.photosSent.first, 5);
+    eq(w.f.screen, Screen.ready);
+  });
+  test('Giu yen: ai kho giu yen van qua duoc, bang tam anh da dat', (w) async {
+    await w.toFace();
+    final seen = <String>[], grab = paced(w, seen);
+    await w.f.scan(() {
+      // Good, wrong, good, wrong …
+      if (seen.length.isOdd) w.server.stepSlips.add('no_face');
+      return grab();
+    });
+    eq(seen.take(7).toList(), ['0', '0h', '0', '0h', '0no_face', '0h', '1']);
+    eq(w.photosSent.first, 5, 'tam anh dat gan nhat');
+    eq(w.f.screen, Screen.ready);
+  });
+  test('Giu yen: server khong cho hoi lai buoc da dat thi sang buoc sau', (
+    w,
+  ) async {
+    await w.toFace();
+    w.server.stepOnce = true;
+    var seen = <String>[];
+    await w.f.scan(paced(w, seen));
+    eq(seen, [
+      for (var s = 0; s < 4; s++) ...['$s', '${s}h'],
+    ]);
+    eq(w.photosSent, [1, 3, 5, 7]);
+    eq(w.f.screen, Screen.ready);
+  });
+  test('Giu yen: server quen cac buoc truoc thi di lai tu dau', (w) async {
+    await w.toFace();
+    final seen = <String>[], grab = paced(w, seen);
+    await w.f.scan(() {
+      if (seen.length == 1) w.server.stepErrors.add('bad_step');
+      return grab();
+    });
+    eq(seen.take(5).toList(), ['0', '0h', '1', '0', '0h']);
+    eq(w.photosSent.first, 6);
+    eq(w.f.screen, Screen.ready);
+  });
+  test('Giu yen: roi man hinh giua chung thi dung han', (w) async {
+    await w.toFace();
+    final seen = <String>[], grab = paced(w, seen);
+    await w.f.scan(() async {
+      if (w.f.holding) w.f.stopScan();
+      return grab();
+    });
+    yes(!w.f.scanning && !w.f.holding && !w.f.good);
+    eq(w.f.screen, Screen.face);
+  });
   test('Moi goi y va loi deu co chu hai ngon ngu', (w) async {
     for (final k in [
       for (final h in [
@@ -1327,7 +1412,7 @@ Future<void> main() async {
     await w.f.enterPin(pin);
     w.server.faceProblems.addAll(['not_verified', 'multiple_faces']);
     await w.f.scan(grab);
-    eq(w.f.msg!.key, 'p_not_verified');
+    eq(w.f.msg!.key, 'p_not_owner');
     await w.f.scan(grab);
     eq(w.f.msg!.key, 'p_multiple_faces');
     await w.f.scan(grab);
@@ -2110,6 +2195,45 @@ Future<void> main() async {
       yes(text('my', k) != k && text('en', k) != k, k);
     }
   });
+  test('Quet mat truot: co goi y, chup lai the duoc ca hai mat', (w) async {
+    await w.toFace();
+    w.server.faceProblems.add('not_verified');
+    await w.f.scan(grab);
+    eq(w.f.msg!.key, 'p_not_verified');
+    final say = msgText('en', w.f.msg!);
+    yes(
+      say.contains('Use your own card, face the light') &&
+          say.endsWith('2 tries left.'),
+      say,
+    );
+    w.f.retakeCard();
+    eq(w.f.stack, [Screen.consent, Screen.cardFront]);
+    eq(w.f.msg, null);
+    await w.f.sendCard(img);
+    eq(w.f.screen, Screen.cardBack);
+    await w.f.sendCard(img);
+    eq(w.f.screen, Screen.review);
+    await w.f.confirmFields({});
+    await w.f.scan(grab);
+    eq(w.f.screen, Screen.ready);
+    w.f.retakeCard();
+    eq(w.f.screen, Screen.ready, 'chi dung o man quet mat');
+  });
+  test('So luot: 1 try, 2 tries', (w) async {
+    String en(String k, int n) => text('en', k, {'n': n});
+    for (final k in [
+      'wrong_pin',
+      'otp_wrong',
+      'p_not_verified',
+      'p_not_owner',
+    ]) {
+      yes(en(k, 1).endsWith(' 1 try left.'), en(k, 1));
+      yes(en(k, 2).endsWith(' 2 tries left.'), en(k, 2));
+      yes(en(k, 0).endsWith(' 0 tries left.'), en(k, 0));
+      yes(text('my', k, {'n': 1}).contains('1 ကြိမ်'), k);
+    }
+  });
+
   // Text ----------------------------------------------------------------------------------
   test('Moi khoa chu trong code deu co ca hai ngon ngu', (w) async {
     final keys = textKeys.toSet();
@@ -2327,7 +2451,7 @@ Future<void> main() async {
                   r.nextBool() ? {} : {'height': '5 ft ${r.nextInt(12)}'},
                 );
               case Screen.face:
-                await scan();
+                r.nextInt(12) == 0 ? f.retakeCard() : await scan();
               case Screen.ready:
                 r.nextInt(8) == 0
                     ? f.retake(front: r.nextBool())

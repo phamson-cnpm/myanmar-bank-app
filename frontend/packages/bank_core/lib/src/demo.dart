@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'flow.dart';
 import 'mock_server.dart';
+import 'scan.dart';
 
 const demoPhone = '09771234567', demoPin = '123456';
 
@@ -23,12 +24,12 @@ Future<void> seedDemo(
   String upTo = 'approved',
 }) async {
   final wait = s.delay, auto = s.autoApprove, img = Uint8List(1);
-  final asks = s.stepAsks, pause = f.stepPause;
+  final asks = s.stepAsks, pace = f.pace;
   s
     ..delay = Duration.zero
     ..autoApprove = null
     ..stepAsks = 1;
-  f.stepPause = Duration.zero;
+  f.pace = ScanPace.none;
   final past = upTo == 'approved';
   if (past) s.advance(const Duration(days: -6));
   try {
@@ -88,7 +89,7 @@ Future<void> seedDemo(
       ..delay = wait
       ..autoApprove = auto
       ..stepAsks = asks;
-    f.stepPause = pause;
+    f.pace = pace;
     s.log.clear();
   }
 }

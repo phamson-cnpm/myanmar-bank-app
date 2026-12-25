@@ -39,7 +39,7 @@ class WelcomeScreen extends StatelessWidget {
                             children: [
                               _plate(Icons.badge_outlined, 116),
                               const SizedBox(width: 18),
-                              _plate(Icons.face_retouching_natural_outlined, 116),
+                              _plate(faceScan, 116),
                             ],
                           ),
                         ),
@@ -454,7 +454,7 @@ class _LoginScreenState extends State<LoginScreen> with PinState<LoginScreen> {
         child: InkWell(
           onTap: context.act.unlockWithBio,
           child: Icon(
-            Theme.of(context).platform == TargetPlatform.iOS ? Icons.face_rounded : Icons.fingerprint_rounded,
+            Theme.of(context).platform == TargetPlatform.iOS ? faceScan : Icons.fingerprint_rounded,
             size: 34,
             color: C.white,
           ),
@@ -551,7 +551,7 @@ class OfferBioScreen extends StatelessWidget {
     head: const SizedBox(height: 52),
     body: Column(
       children: [
-        Mark(Theme.of(context).platform == TargetPlatform.iOS ? Icons.face_rounded : Icons.fingerprint_rounded),
+        Mark(Theme.of(context).platform == TargetPlatform.iOS ? faceScan : Icons.fingerprint_rounded),
         Txt.title(context.t('bio_t'), align: TextAlign.center),
         gap8,
         Txt.mute(context.t('bio_b'), align: TextAlign.center),

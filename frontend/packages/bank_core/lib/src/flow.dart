@@ -72,7 +72,7 @@ class AppFlow {
     this.finder,
     this.banks = const ['Demo Bank'],
     this.lookPause = Duration.zero,
-    this.stepPause = Duration.zero,
+    this.pace = ScanPace.none,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now {
     api = BankApi(net, store, now: this.now)..onSignedOut = _signedOut;
@@ -747,8 +747,7 @@ class AppFlow {
 
   // Face scans ---------------------------------------------------------------
 
-  /// Between two questions to the server; it allows 200 a minute.
-  Duration stepPause;
+  ScanPace pace;
 
   /// The person needs a moment to turn, so a hint waits this long.
   static const hintAfter = Duration(milliseconds: 1500);
@@ -759,6 +758,9 @@ class AppFlow {
   /// A scan is running: the person is at step [step] of [steps].
   bool scanning = false;
   int step = 0;
+
+  /// The server has seen that step. The person stays like this a moment longer.
+  bool holding = false;
 
   /// That step was done just now.
   bool good = false;
@@ -780,7 +782,7 @@ class AppFlow {
 
   void _endScan() {
     _scan++;
-    scanning = good = false;
+    scanning = holding = good = false;
     step = 0;
     hint = '';
     challenge = null;
@@ -844,10 +846,14 @@ class AppFlow {
     int n,
   ) async {
     final end = now().add(scanFor), total = steps.length;
-    var since = now(), lost = 0;
+    var since = now(), lost = 0, slips = 0;
+    Uint8List? held;
+    DateTime? heldFrom;
     void at(int i) {
       step = i;
-      good = false;
+      good = holding = false;
+      held = heldFrom = null;
+      slips = 0;
       hint = '';
       since = now();
       _tell();
@@ -863,10 +869,12 @@ class AppFlow {
     scanning = true;
     _shots = [];
     at(0);
+    await _wait(pace.read);
+    if (n != _scan) return false;
     while (true) {
       if (!now().isBefore(end)) return stop(const Msg('scan_slow'));
       final asked = now();
-      var pause = stepPause;
+      var pause = pace.ask, done = false;
       Msg? trouble;
       try {
         final shot = await grab();
@@ -878,25 +886,28 @@ class AppFlow {
           if (n != _scan) return false;
           lost = 0;
           if (a.done) {
-            _shots.add(shot);
-            good = true;
-            hint = '';
-            if (step + 1 == total) {
-              scanning = false;
-              return true;
+            // The newest one: the first is often taken while the head still moves.
+            held = shot;
+            heldFrom ??= now();
+            done = now().difference(heldFrom!) >= pace.hold;
+            if (!done && !holding) {
+              holding = true;
+              hint = '';
+              _tell();
             }
-            _tell();
-            await _wait(stepPause * 2); // a moment to see it
-            if (n != _scan) return false;
-            at(step + 1);
-            continue;
-          }
-          final h = a.hint == 'not_yet' || now().difference(since) < hintAfter
-              ? ''
-              : a.hint;
-          if (h != hint) {
-            hint = h;
-            _tell();
+          } else if (holding && ++slips > 2) {
+            done =
+                true; // it is not easy for everybody, and the photo from before is good
+          } else {
+            final h = a.hint == 'not_yet' || now().difference(since) < hintAfter
+                ? ''
+                : a.hint;
+            heldFrom = null; // moved away too early: once more
+            if (holding || h != hint) {
+              holding = false;
+              hint = h;
+              _tell();
+            }
           }
         }
       } on NetworkError {
@@ -906,6 +917,8 @@ class AppFlow {
         switch (e.code) {
           case 'challenge_invalid':
             return stop(const Msg('challenge_invalid'));
+          case 'bad_step' when held != null:
+            done = true; // it does not want to hear of this step again
           case 'bad_step':
             // The server has not seen the steps before this one: begin again with looking straight.
             trouble = const Msg('challenge_invalid');
@@ -913,7 +926,7 @@ class AppFlow {
             at(0);
           case 'rate_limited':
             trouble = Msg('too_fast', args: {'s': e.retryAfter ?? 60});
-            pause = stepPause * 3 * (e.retryAfter ?? 1).clamp(1, 20);
+            pause = pace.ask * 3 * (e.retryAfter ?? 1).clamp(1, 20);
           case 'invalid_image':
             trouble = const Msg('invalid_image');
           default:
@@ -923,9 +936,26 @@ class AppFlow {
         }
       }
       if (n != _scan) return false;
+      if (done) {
+        _shots.add(held!);
+        good = true;
+        holding = false;
+        hint = '';
+        if (step + 1 == total) {
+          scanning = false;
+          return true;
+        }
+        _tell();
+        await _wait(pace.good);
+        if (n != _scan) return false;
+        at(step + 1);
+        await _wait(pace.read);
+        if (n != _scan) return false;
+        continue;
+      }
       if (trouble != null) {
         if (++lost > 5) return stop(trouble);
-        if (pause == stepPause) pause = stepPause * 2;
+        if (pause == pace.ask) pause = pace.ask * 2;
       }
       // Counted from the question, so that a slow answer does not make the wait longer.
       await _wait(pause - now().difference(asked));
@@ -1008,7 +1038,7 @@ class AppFlow {
     if (e.code != 'face_not_verified') return false;
     final p = '${e.details['problem'] ?? 'not_verified'}';
     msg = p == 'not_verified'
-        ? Msg('p_not_verified', args: {'n': e.attemptsLeft ?? 0})
+        ? Msg('p_not_owner', args: {'n': e.attemptsLeft ?? 0})
         : Msg('p_$p');
     return true;
   }
@@ -1260,6 +1290,16 @@ class AppFlow {
     if (busy) return;
     msg = null;
     _go(front ? Screen.cardFront : Screen.cardBack);
+    _tell();
+  }
+
+  /// Both sides once more, when the face did not fit the card: it may be the card of somebody else.
+  void retakeCard() {
+    if (busy || scanning || screen != Screen.face) return;
+    _endScan();
+    msg = null;
+    missing = {...missing, 'document_front', 'document_back'};
+    _kycStep();
     _tell();
   }
 

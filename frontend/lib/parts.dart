@@ -993,6 +993,10 @@ class Steps extends StatelessWidget {
 }
 
 /// A large round mark above a message.
+/// A face in the corners of a viewfinder, the sign that phones and banking apps use for a face scan. The Material icons
+/// have none. Drawn for this app, see `assets/BankIcons.ttf`.
+const faceScan = IconData(0xe900, fontFamily: 'BankIcons');
+
 class Mark extends StatelessWidget {
   const Mark(this.icon, {super.key, this.color = C.vivid, this.back = C.tile, this.top = 60});
   final IconData icon;

@@ -61,7 +61,7 @@ APK cài được ngay. IPA **chưa ký nên chưa cài được lên iPhone**, 
 
 ```
 cd packages/bank_core
-dart run test/run_tests.dart     # 101 bài về luồng và logic, gồm 40.000 thao tác bấm ngẫu nhiên
+dart run test/run_tests.dart     # 109 bài về luồng và logic, gồm 40.000 thao tác bấm ngẫu nhiên
 dart run test/http_tests.dart    # cả luồng qua HTTP thật tới một server chạy tại chỗ
 cd ../..
 flutter test                     # vẽ các màn chính ở 3 cỡ máy, 2 ngôn ngữ
@@ -98,7 +98,7 @@ Bấm nút là chụp một ảnh gốc của camera. Hình trên màn đứng y
 ## Quét mặt
 
 1. App lấy động tác từ server, rồi cứ khoảng 0,35 giây gửi một khung hình lên `POST /v1/face/step`.
-2. Server trả `done: true` thì app giữ đúng ảnh đó và sang bước sau. Chưa đúng thì hỏi tiếp; sau 1,5 giây mới hiện gợi ý như "Wrong way" hay "Move closer".
+2. Server trả `done: true` thì khách giữ yên thêm 0,8 giây, app lấy ảnh đạt mới nhất trong lúc đó, báo "Good" 0,7 giây rồi mới sang bước sau. Mỗi bước mở đầu bằng 0,8 giây để đọc hướng dẫn. Chưa đúng thì hỏi tiếp; sau 1,5 giây mới hiện gợi ý như "Wrong way" hay "Move closer".
 3. Đủ ảnh thì gửi cả bộ: eKYC gửi `/v1/sessions/{id}/face`, chuyển tiền, quên PIN và đổi số gửi `frames` như cũ. Server chấm lại lần cuối.
 4. Quá 100 giây thì dừng và mời làm lại. Gặp `bad_step` thì đi lại từ bước nhìn thẳng. Mất mạng vài lần liền mới báo lỗi. Các trường hợp này không mất lượt.
 
@@ -106,7 +106,7 @@ eKYC không còn quay mp4. Trong video, quay nhầm bên một lần là bị `n
 
 Chuyển tiền từ 500.000 MMK dùng màn riêng: khung bầu dục, vào là tự quét, không có nút. App làm đúng danh sách `actions` server gửi. Bản demo gửi danh sách rỗng nên khách chỉ nhìn vào camera. Backend hiện gửi 3 động tác, nên với server thật khách vẫn phải quay mặt cho tới khi backend đổi.
 
-Chỉnh nhịp hỏi: `stepPause` trong `lib/main.dart`. Thời gian chờ gợi ý và giới hạn 100 giây: `hintAfter`, `scanFor` trong `flow.dart`.
+Chỉnh nhịp quét: `pace` trong `lib/main.dart`, ví dụ `ScanPace(hold: Duration(milliseconds: 1200))`. `read` là thời gian đọc, `ask` là nhịp hỏi server, `hold` là thời gian giữ yên, `good` là thời gian hiện "Good". Thời gian chờ gợi ý và giới hạn 100 giây: `hintAfter`, `scanFor` trong `flow.dart`.
 
 ## Luồng vào app
 
@@ -138,7 +138,7 @@ Mở lại app: màn đăng nhập có họ tên, số điện thoại che bớt
 ## Phải thử trên máy thật trước khi giao
 
 1. **Trái, phải không bị lật.** Chạy với server thật, quay đúng bên app yêu cầu. Nếu app cứ báo "Wrong way" dù quay đúng thì ảnh đang bị lật. Plugin camera gốc cho ảnh ngược trên iPhone, nên `packages/camera_avfoundation` là bản đã sửa một dòng (xem `CHANGED.md`). Thử cả iPhone lẫn Android.
-2. **Nhịp quét mặt** trên mạng 4G thật: mỗi khung hình khoảng 60 đến 120 KB. Nếu chậm thì tăng `stepPause`.
+2. **Nhịp quét mặt** trên mạng 4G thật: mỗi khung hình khoảng 60 đến 120 KB. Nếu chậm thì tăng `ask` trong `pace`.
 3. Khung bầu dục: mặt phải nằm gọn trong khung và đủ lớn. Nếu server hay báo mặt quá nhỏ thì tăng kích thước khung trong `RingPainter`.
 4. Ảnh thẻ NRC thật, đủ sáng và thiếu sáng.
 5. Quét QR từ màn hình máy khác, cả khi chưa đăng nhập. Tải lên một ảnh chụp màn hình có mã QR, một ảnh không có mã.

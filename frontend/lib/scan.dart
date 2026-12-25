@@ -37,7 +37,7 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
   /// A large transfer: a plain oval frame, one look at the camera, and it starts by itself.
   late final bool _pay;
   late bool _tips = widget.kyc;
-  bool _opening = false, _on = false, _good = false;
+  bool _opening = false, _on = false, _hold = false, _good = false;
   int _step = -1;
 
   @override
@@ -75,15 +75,19 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
   /// Moves the ring along with the scan.
   void _follow() {
     final f = _flow, on = f.scanning, step = on ? f.step : -1, good = on && f.good;
-    if (on == _on && step == _step && good == _good) return;
-    // Felt while looking away from the screen: a step is done, or the next one begins.
+    final hold = on && f.holding;
+    if (on == _on && step == _step && hold == _hold && good == _good) return;
+    // Felt while looking away from the screen: hold still, a step is done, or the next one begins.
     if (good && !_good) {
       unawaited(HapticFeedback.heavyImpact());
+    } else if (hold && !_hold) {
+      unawaited(HapticFeedback.lightImpact());
     } else if (on && step != _step) {
       unawaited(HapticFeedback.mediumImpact());
     }
     _on = on;
     _step = step;
+    _hold = hold;
     _good = good;
     final what = on ? f.steps[step] : '';
     final side = switch (what) {
@@ -93,12 +97,13 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
     };
     unawaited(_lean.animateTo(side, curve: Curves.easeInOut));
     unawaited(_near.animateTo(what == 'move_closer' ? 1.0 : 0.0, curve: Curves.easeInOut));
-    final done = on ? (step + (good ? 1 : 0)) / f.steps.length : 0.0;
+    final done = on ? (step + (good || hold ? 1 : 0)) / f.steps.length : 0.0;
     unawaited(
       _bar.animateTo(
         done,
-        duration: Duration(milliseconds: on ? 450 : 0),
-        curve: Curves.easeOut,
+        // Fills up as long as the person has to hold still.
+        duration: hold ? f.pace.hold : Duration(milliseconds: on ? 450 : 0),
+        curve: hold ? Curves.linear : Curves.easeOut,
       ),
     );
   }
@@ -125,7 +130,7 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
     'turn_right' => Icons.arrow_forward_rounded,
     'move_closer' => Icons.zoom_in_map_rounded,
     'step_ok' => Icons.check_rounded,
-    _ => Icons.face_rounded,
+    _ => faceScan,
   };
 
   Widget _camera(CustomPainter painter) => CameraBox(
@@ -147,6 +152,8 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
         ? 'checking_face'
         : f.good
         ? 'step_ok'
+        : f.holding
+        ? 'stay_so'
         : what == 'straight'
         ? 'pay_look'
         : what;
@@ -164,29 +171,30 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
           Expanded(
             child: _camera(OvalPainter(bar: _bar, lean: _lean, near: _near, beat: _beat, on: !idle, ok: ok)),
           ),
-          Container(
-            constraints: const BoxConstraints(minHeight: 112),
-            padding: const EdgeInsets.fromLTRB(24, 14, 24, 8),
-            child: Semantics(
-              liveRegion: true,
-              child: Column(
-                children: [
-                  if (f.scanning && f.steps.length > 1)
-                    Txt.bold(
-                      context.t('scan_step', {'n': f.step + 1, 'm': f.steps.length}),
-                      size: 13,
-                      color: const Color(0xFF7A5A48),
-                    ),
-                  Txt(context.t(say), size: 24, w: FontWeight.w700, align: TextAlign.center),
-                  const SizedBox(height: 4),
-                  if (f.scanning && f.hint.isNotEmpty)
-                    Txt.bold(context.t('h_${f.hint}'), size: 15, color: C.red, align: TextAlign.center)
-                  else
-                    Txt.mute(f.good ? '' : context.t(more), size: 15, align: TextAlign.center),
-                ],
+          if (!idle || f.msg == null)
+            Container(
+              constraints: const BoxConstraints(minHeight: 112),
+              padding: const EdgeInsets.fromLTRB(24, 14, 24, 8),
+              child: Semantics(
+                liveRegion: true,
+                child: Column(
+                  children: [
+                    if (f.scanning && f.steps.length > 1)
+                      Txt.bold(
+                        context.t('scan_step', {'n': f.step + 1, 'm': f.steps.length}),
+                        size: 13,
+                        color: const Color(0xFF7A5A48),
+                      ),
+                    Txt(context.t(say), size: 24, w: FontWeight.w700, align: TextAlign.center),
+                    const SizedBox(height: 4),
+                    if (f.scanning && f.hint.isNotEmpty)
+                      Txt.bold(context.t('h_${f.hint}'), size: 15, color: C.red, align: TextAlign.center)
+                    else
+                      Txt.mute(f.good || f.holding ? '' : context.t(more), size: 15, align: TextAlign.center),
+                  ],
+                ),
               ),
             ),
-          ),
         ],
       ),
       foot: Column(
@@ -216,9 +224,12 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
             foot: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (idle) const MsgBox(),
-                _card(context, f, sent),
-                if (idle) ...[const SizedBox(height: 10), _button(context, f)],
+                // A message says what to do itself. The two together would leave little room for the camera.
+                if (idle && f.msg != null) const MsgBox() else _card(context, f, sent),
+                if (idle && f.msg == null) const SizedBox(height: 10), // the message has a gap of its own
+                if (idle) _button(context, f),
+                if (idle && widget.kyc && f.msg?.key == 'p_not_verified')
+                  Btn(context.t('retake_card'), f.retakeCard, plain: true),
               ],
             ),
           ),
@@ -269,6 +280,8 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
         ? 'checking_face'
         : f.good
         ? 'step_ok'
+        : f.holding
+        ? 'stay_so'
         : f.scanning
         ? what
         : 'in_frame';
@@ -295,7 +308,7 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
               fit: StackFit.expand,
               children: [
                 CircularProgressIndicator(
-                  value: f.good
+                  value: f.good || f.holding
                       ? 1
                       : f.scanning || f.busy
                       ? null
@@ -304,7 +317,7 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
                   color: color,
                   backgroundColor: ok ? const Color(0xFFDDF1E5) : const Color(0xFFF6E4D9),
                 ),
-                Center(child: Icon(_icon(say), size: 28, color: color)),
+                Center(child: Icon(_icon(f.holding ? what : say), size: 28, color: color)),
               ],
             ),
           ),
@@ -325,7 +338,7 @@ class _ScanScreenState extends State<ScanScreen> with TickerProviderStateMixin {
                   if (f.scanning && f.hint.isNotEmpty)
                     Txt.bold(context.t('h_${f.hint}'), size: 14, color: C.red)
                   else
-                    Txt.mute(f.good ? '' : context.t(more), size: 14),
+                    Txt.mute(f.good || f.holding ? '' : context.t(more), size: 14),
                 ],
               ),
             ),

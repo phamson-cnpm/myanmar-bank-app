@@ -359,7 +359,7 @@ class ReadyScreen extends StatelessWidget {
           for (final (icon, key) in const [
             (Icons.badge_outlined, 'done_card'),
             (Icons.fact_check_outlined, 'done_details'),
-            (Icons.face_rounded, 'done_face'),
+            (faceScan, 'done_face'),
           ])
             Padding(
               padding: const EdgeInsets.all(12),

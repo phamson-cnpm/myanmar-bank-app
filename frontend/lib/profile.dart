@@ -39,7 +39,7 @@ class ProfileScreen extends StatelessWidget {
                           const Color(0xFF8F3400),
                           const Color(0xFFFFE4D1),
                         ),
-                        _badge(Icons.face_rounded, context.t('face_ok'), const Color(0xFF135C32), C.greenBg),
+                        _badge(faceScan, context.t('face_ok'), const Color(0xFF135C32), C.greenBg),
                       ],
                     ),
                   ],
@@ -73,7 +73,7 @@ class ProfileScreen extends StatelessWidget {
           ]),
           SettingGroup([
             Setting(
-              Theme.of(context).platform == TargetPlatform.iOS ? Icons.face_rounded : Icons.fingerprint_rounded,
+              Theme.of(context).platform == TargetPlatform.iOS ? faceScan : Icons.fingerprint_rounded,
               context.t('bio_l'),
               under: context.t('bio_b'),
               onTap: act.toggleBio,

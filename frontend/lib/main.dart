@@ -18,7 +18,7 @@ Future<void> main() async {
 
   final mock = _demo
       ? (MockServer(delay: const Duration(milliseconds: 350), autoApprove: const Duration(seconds: 3))
-          ..stepAsks = 5
+          ..stepAsks = 3
           // Only a look at the camera for a large transfer, as banks do it. The backend still asks for three moves there.
           ..payMoves = const [])
       : null;
@@ -33,7 +33,7 @@ Future<void> main() async {
     finder: mock?.find,
     banks: mock == null ? const ['Demo Bank'] : demoBanks,
     lookPause: const Duration(milliseconds: 300),
-    stepPause: const Duration(milliseconds: 350),
+    pace: const ScanPace(),
   );
   flow.onBug = (e, s) => FlutterError.reportError(FlutterErrorDetails(exception: e, stack: s, library: 'bank_core'));
   await flow.start();

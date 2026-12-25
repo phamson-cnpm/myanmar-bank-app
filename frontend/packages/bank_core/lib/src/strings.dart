@@ -29,7 +29,7 @@ const _t = <String, (String, String)>{
     'ဖုန်းနံပါတ် သို့မဟုတ် PIN မှားနေပါသည်။',
   ),
   'wrong_pin': (
-    'Wrong PIN. {n} tries left.',
+    'Wrong PIN. {n|try|tries} left.',
     'PIN မှားနေပါသည်။ {n} ကြိမ် ကျန်ပါသည်။',
   ),
   'insufficient_funds': (
@@ -89,7 +89,7 @@ const _t = <String, (String, String)>{
     'ဓာတ်ပုံ ဖတ်မရပါ။ ပြန်ရိုက်ပါ။',
   ),
   'otp_wrong': (
-    'Wrong code. {n} tries left.',
+    'Wrong code. {n|try|tries} left.',
     'ကုဒ် မှားနေပါသည်။ {n} ကြိမ် ကျန်ပါသည်။',
   ),
   'otp_expired': (
@@ -213,9 +213,15 @@ const _t = <String, (String, String)>{
     'Your face is too dark or too bright. Go to an evenly lit place.',
     'မျက်နှာ မှောင်လွန်း သို့မဟုတ် လင်းလွန်းပါသည်။ အလင်းညီသော နေရာသို့ သွားပါ။',
   ),
+  // The server does not say whether the face was another one or did not look real, so the advice has to fit both.
   'p_not_verified': (
-    'The scan did not match. {n} tries left.',
-    'စစ်ဆေးမှု မကိုက်ညီပါ။ {n} ကြိမ် ကျန်ပါသည်။',
+    'We could not confirm it is you. Use your own card, face the light and keep your whole face in the frame. {n|try|tries} left.',
+    'သင်ဖြစ်ကြောင်း အတည်မပြုနိုင်ပါ။ ကိုယ်ပိုင်ကတ်ကို သုံးပါ။ အလင်းဘက်သို့ မျက်နှာမူပြီး မျက်နှာတစ်ခုလုံးကို ဘောင်အတွင်း ထားပါ။ {n} ကြိမ် ကျန်ပါသည်။',
+  ),
+  // For a transfer, a new PIN or a new number: there is no card in it
+  'p_not_owner': (
+    'We could not confirm it is you. Only the account owner can do this. Face the light and keep your whole face in the frame. {n|try|tries} left.',
+    'သင်ဖြစ်ကြောင်း အတည်မပြုနိုင်ပါ။ အကောင့်ပိုင်ရှင်သာ လုပ်ဆောင်နိုင်ပါသည်။ အလင်းဘက်သို့ မျက်နှာမူပြီး မျက်နှာတစ်ခုလုံးကို ဘောင်အတွင်း ထားပါ။ {n} ကြိမ် ကျန်ပါသည်။',
   ),
   // Common
   'app': ('Demo Bank', 'Demo Bank'),
@@ -384,6 +390,7 @@ const _t = <String, (String, String)>{
   'please_check': ('Please check', 'စစ်ဆေးပါ'),
   'retake_front': ('Retake front', 'ရှေ့ဘက် ပြန်ရိုက်'),
   'retake_back': ('Retake back', 'နောက်ဘက် ပြန်ရိုက်'),
+  'retake_card': ('Take the card photos again', 'ကတ်ဓာတ်ပုံများ ပြန်ရိုက်မည်'),
   'all_correct': ('These are correct', 'အားလုံး မှန်ပါသည်'),
   'face_t': ('Scan your face', 'မျက်နှာကို စစ်ဆေးပါ'),
   'face_pay_t': ('Confirm it is you', 'သင်ဖြစ်ကြောင်း အတည်ပြုပါ'),
@@ -587,6 +594,7 @@ const _t = <String, (String, String)>{
   'fill_oval': ('Until your face fills the oval', 'မျက်နှာ ဘောင်ပြည့်သည်အထိ'),
   'scan_step': ('Step {n} of {m}', 'အဆင့် {n} / {m}'),
   'one_moment': ('One moment, please', 'ခဏစောင့်ပါ'),
+  'stay_so': ('Hold still', 'ငြိမ်ငြိမ်နေပါ'),
   'step_ok': ('Good', 'ကောင်းပါသည်'),
   // Hints while the person moves: short, as they are read in a moment
   'h_wrong_way': (
@@ -698,11 +706,18 @@ String text(String lang, String key, [Map<String, Object> args = const {}]) {
   final p = _t[key];
   if (p == null) return key;
   var s = lang == 'my' ? p.$2 : p.$1;
+  // `{n|try|tries}` is "1 try" or "2 tries". Burmese has one form for both.
+  s = s.replaceAllMapped(_count, (m) {
+    final n = '${args[m[1]] ?? '{${m[1]}}'}';
+    return '$n ${n == '1' ? m[2] : m[3]}';
+  });
   for (final e in args.entries) {
     s = s.replaceAll('{${e.key}}', '${e.value}');
   }
   return s;
 }
+
+final _count = RegExp(r'\{(\w+)\|([^|{}]+)\|([^{}]+)\}');
 
 String msgText(String lang, Msg m) => text(lang, m.key, m.args);
 

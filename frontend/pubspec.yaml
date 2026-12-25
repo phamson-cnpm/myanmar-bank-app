@@ -31,3 +31,7 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: BankIcons
+      fonts:
+        - asset: assets/BankIcons.ttf
